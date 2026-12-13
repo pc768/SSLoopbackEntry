@@ -78,7 +78,7 @@ static void SSLEApplyMode(BOOL useLocalVPN) {
 
 - (void)ensureFloatingButton {
     NSString *bid = NSBundle.mainBundle.bundleIdentifier ?: @"";
-    if (![bid.lowercaseString containsString:@"livecontainer"]) return;
+    if (![bid.lowercaseString containsString:@"livecontainer"] && ![bid.lowercaseString containsString:@"sidestore"]) return;
     [self startVisibilityTimer];
 }
 
@@ -168,7 +168,7 @@ static BOOL sslePromptedAirplaneOff = NO;
 
 - (void)updateVisibility {
     NSString *bid = NSBundle.mainBundle.bundleIdentifier ?: @"";
-    if (![bid.lowercaseString containsString:@"livecontainer"]) return;
+    if (![bid.lowercaseString containsString:@"livecontainer"] && ![bid.lowercaseString containsString:@"sidestore"]) return;
     [self startVisibilityTimer];
     // Substring markers unique to the built-in SideStore settings page.
     static NSArray<NSString *> *markers;
@@ -187,18 +187,6 @@ static BOOL sslePromptedAirplaneOff = NO;
                              [self viewTree:key containsMarker:@[@"我的应用"] depth:0];
         BOOL onLiveContainer = [self viewTree:key containsMarker:@[@"免 JIT 模式", @"液态边框与网格设置", @"多 LiveContainer", @"搜索模块", @"默认数据文件夹", @"多任务模式", @"JIT-less", @"LCAppUpdater", @"源管理"] depth:0];
         BOOL shouldShow = (hits >= 2 && sideStoreTabs && !onLiveContainer);
-        UILabel *dbg = [key viewWithTag:0x53534C44];
-        if (!dbg) {
-            dbg = [[UILabel alloc] initWithFrame:CGRectMake(16, 60, 220, 24)];
-            dbg.tag = 0x53534C44;
-            dbg.font = [UIFont boldSystemFontOfSize:13];
-            dbg.textColor = UIColor.redColor;
-            dbg.backgroundColor = [UIColor colorWithWhite:1 alpha:0.8];
-            dbg.layer.zPosition = 10000;
-            [key addSubview:dbg];
-        }
-        dbg.text = [NSString stringWithFormat:@"hits=%d tabs=%d lc=%d", hits, sideStoreTabs, onLiveContainer];
-        [key bringSubviewToFront:dbg];
         if (!shouldShow) {
             NSMutableArray<UIView *> *stack = [NSMutableArray arrayWithObject:key];
             while (stack.count) {
@@ -490,9 +478,6 @@ static void hooked_viewDidAppear(id self, SEL _cmd, BOOL animated) {
         // Custom SwiftUI settings hide the nav bar, so also keep a
         // floating button on the key window (installed once).
         [[SSLoopbackEntryHandler shared] ensureFloatingButton];
-        if (SSLEIsSideStoreSettings((UIViewController *)self)) {
-            SSLEInstallButton((UIViewController *)self);
-        }
     } @catch (NSException *e) {
         NSLog(@"[SSLoopbackEntry] hook error: %@", e);
     }
