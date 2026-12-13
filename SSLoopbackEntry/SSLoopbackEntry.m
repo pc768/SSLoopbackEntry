@@ -80,32 +80,6 @@ static void SSLEApplyMode(BOOL useLocalVPN) {
     NSString *bid = NSBundle.mainBundle.bundleIdentifier ?: @"";
     if (![bid.lowercaseString containsString:@"livecontainer"]) return;
     [self startVisibilityTimer];
-    // SideStore may live in its own window; install one button per window.
-    for (UIWindow *key in [self allWindows]) {
-        if ([key viewWithTag:0x53534C45]) continue;
-        UIButton *btn = [UIButton buttonWithType:UIButtonTypeSystem];
-        btn.tag = 0x53534C45;
-        [(UIButton *)btn setTitle:@"回环" forState:UIControlStateNormal];
-        [btn setTitleColor:UIColor.whiteColor forState:UIControlStateNormal];
-        btn.titleLabel.font = [UIFont boldSystemFontOfSize:14];
-        btn.backgroundColor = [UIColor colorWithRed:0.35 green:0.35 blue:0.95 alpha:0.92];
-        btn.layer.cornerRadius = 18;
-        btn.layer.shadowColor = UIColor.blackColor.CGColor;
-        btn.layer.shadowOpacity = 0.25;
-        btn.layer.shadowRadius = 6;
-        btn.layer.shadowOffset = CGSizeMake(0, 2);
-        btn.layer.zPosition = 9999;
-        CGFloat w = 64, h = 36;
-        btn.frame = CGRectMake(key.bounds.size.width - w - 16,
-                               key.bounds.size.height - h - 120, w, h);
-        btn.autoresizingMask = UIViewAutoresizingFlexibleLeftMargin | UIViewAutoresizingFlexibleTopMargin;
-        btn.hidden = YES; // shown only on SideStore settings page
-        [btn addTarget:self action:@selector(buttonTapped:) forControlEvents:UIControlEventTouchUpInside];
-        UIPanGestureRecognizer *pan = [[UIPanGestureRecognizer alloc] initWithTarget:self action:@selector(handlePan:)];
-        [btn addGestureRecognizer:pan];
-        [key addSubview:btn];
-        NSLog(@"[SSLoopbackEntry] floating button installed on %@", key);
-    }
 }
 
 - (void)startVisibilityTimer {
@@ -193,7 +167,9 @@ static BOOL sslePromptedAirplaneOn = NO;
 static BOOL sslePromptedAirplaneOff = NO;
 
 - (void)updateVisibility {
-    [self ensureFloatingButton];
+    NSString *bid = NSBundle.mainBundle.bundleIdentifier ?: @"";
+    if (![bid.lowercaseString containsString:@"livecontainer"]) return;
+    [self startVisibilityTimer];
     // Substring markers unique to the built-in SideStore settings page.
     static NSArray<NSString *> *markers;
     static dispatch_once_t once;
@@ -203,7 +179,6 @@ static BOOL sslePromptedAirplaneOff = NO;
     });
     for (UIWindow *key in [self allWindows]) {
         UIView *btn = [key viewWithTag:0x53534C45];
-        if (!btn) continue;
         int hits = 0;
         for (NSString *m in markers) {
             if ([self viewTree:key containsMarker:@[m] depth:0]) hits++;
@@ -211,8 +186,8 @@ static BOOL sslePromptedAirplaneOff = NO;
         BOOL sideStoreTabs = [self viewTree:key containsMarker:@[@"修复问题"] depth:0] &&
                              [self viewTree:key containsMarker:@[@"我的应用"] depth:0];
         BOOL onLiveContainer = [self viewTree:key containsMarker:@[@"免 JIT 模式", @"液态边框与网格设置", @"多 LiveContainer", @"搜索模块", @"默认数据文件夹", @"多任务模式", @"JIT-less", @"LCAppUpdater", @"源管理"] depth:0];
-        btn.hidden = !(hits >= 2 && sideStoreTabs && !onLiveContainer);
-        if (btn.hidden) {
+        BOOL shouldShow = (hits >= 2 && sideStoreTabs && !onLiveContainer);
+        if (!shouldShow) {
             NSMutableArray<UIView *> *stack = [NSMutableArray arrayWithObject:key];
             while (stack.count) {
                 UIView *v = stack.lastObject;
@@ -223,19 +198,30 @@ static BOOL sslePromptedAirplaneOff = NO;
                 }
             }
         } else {
-            [(UIButton *)btn setTitle:@"回环" forState:UIControlStateNormal];
-            UIView *markerView = [self findMarkerView:key markers:markers depth:0];
-            UIView *host = markerView;
-            while (host.superview && host.superview != key) host = host.superview;
-            if (host && btn.superview != host) {
-                CGRect f = btn.frame;
-                [btn removeFromSuperview];
-                btn.frame = CGRectMake(host.bounds.size.width - 80,
-                                       host.bounds.size.height - 156, 64, 36);
-                (void)f;
-                [host addSubview:btn];
+            if (!btn) {
+                UIButton *b = [UIButton buttonWithType:UIButtonTypeSystem];
+                b.tag = 0x53534C45;
+                [b setTitle:@"回环" forState:UIControlStateNormal];
+                [b setTitleColor:UIColor.whiteColor forState:UIControlStateNormal];
+                b.titleLabel.font = [UIFont boldSystemFontOfSize:14];
+                b.backgroundColor = [UIColor colorWithRed:0.35 green:0.35 blue:0.95 alpha:0.92];
+                b.layer.cornerRadius = 18;
+                b.layer.zPosition = 9999;
+                b.frame = CGRectMake(key.bounds.size.width - 80,
+                                     key.bounds.size.height - 156, 64, 36);
+                [b addTarget:self action:@selector(buttonTapped:)
+                    forControlEvents:UIControlEventTouchUpInside];
+                UIPanGestureRecognizer *pan =
+                    [[UIPanGestureRecognizer alloc] initWithTarget:self
+                                                            action:@selector(handlePan:)];
+                [b addGestureRecognizer:pan];
+                [key addSubview:b];
+                btn = b;
             }
-            [host bringSubviewToFront:btn];
+            btn.hidden = NO;
+            [(UIButton *)btn setTitle:@"回环" forState:UIControlStateNormal];
+            btn.backgroundColor = [UIColor colorWithRed:0.35 green:0.35 blue:0.95 alpha:0.92];
+            [key bringSubviewToFront:btn];
         }
         ssleBadgeFixed = NO;
         ssleIconFixed = NO;
