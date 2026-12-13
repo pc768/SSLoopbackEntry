@@ -1,0 +1,35 @@
+name: Build SSLoopbackEntry dylib
+
+on:
+  push:
+    paths:
+      - "SSLoopbackEntry/**"
+      - ".github/workflows/build-loopback.yml"
+  workflow_dispatch:
+
+jobs:
+  build:
+    runs-on: macos-15
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Build dylib
+        run: |
+          set -euo pipefail
+          SDK=$(xcrun --sdk iphoneos --show-sdk-path)
+          mkdir -p dist
+          clang -arch arm64 -isysroot "$SDK" \
+            -miphoneos-version-min=15.0 \
+            -dynamiclib -fobjc-arc \
+            -framework UIKit -framework Foundation -framework CoreGraphics \
+            -install_name @rpath/SSLoopbackEntry.dylib \
+            -o dist/SSLoopbackEntry.dylib \
+            SSLoopbackEntry/SSLoopbackEntry.m
+          file dist/SSLoopbackEntry.dylib
+          shasum -a 256 dist/SSLoopbackEntry.dylib | tee dist/SSLoopbackEntry.dylib.sha256
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: SSLoopbackEntry-dylib
+          path: dist/
+          retention-days: 14
