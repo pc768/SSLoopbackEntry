@@ -682,7 +682,9 @@ static BOOL sslePromptedAirplaneOff = NO;
     static dispatch_once_t once;
     dispatch_once(&once, ^{
         markers = @[@"设置与系统中心", @"Anisette 服务器", @"配对与已配对设备",
-                    @"清除数据缓存", @"自定义并管理你的侧载体验"];
+                    @"清除数据缓存", @"自定义并管理你的侧载体验",
+                    @"SETTINGS & SYSTEM CENTER", @"Anisette Servers", @"Pairing & Paired Devices",
+                    @"Clear Data Cache", @"Customize & manage your sideloading"];
     });
     for (UIWindow *key in [self allWindows]) {
         UIView *btn = [key viewWithTag:0x53534C45];
@@ -690,8 +692,8 @@ static BOOL sslePromptedAirplaneOff = NO;
         for (NSString *m in markers) {
             if ([self viewTree:key containsMarker:@[m] depth:0]) hits++;
         }
-        BOOL sideStoreTabs = [self viewTree:key containsMarker:@[@"修复问题"] depth:0] &&
-                             [self viewTree:key containsMarker:@[@"我的应用"] depth:0];
+        BOOL sideStoreTabs = ([self viewTree:key containsMarker:@[@"修复问题"] depth:0] || [self viewTree:key containsMarker:@[@"Fixes"] depth:0]) &&
+                             ([self viewTree:key containsMarker:@[@"我的应用"] depth:0] || [self viewTree:key containsMarker:@[@"My Apps"] depth:0]);
         BOOL onLiveContainer = [self viewTree:key containsMarker:@[@"免 JIT 模式", @"液态边框与网格设置", @"多 LiveContainer", @"搜索模块", @"默认数据文件夹", @"多任务模式", @"JIT-less", @"LCAppUpdater", @"源管理"] depth:0];
         #ifdef SSLE_NO_LOOPBACK
         BOOL shouldShow = NO;
@@ -1103,8 +1105,13 @@ static void SSLEQueueSideStorePreload(NSString *guestBundleID) {
         [[NSFileManager defaultManager] createDirectoryAtPath:guestData withIntermediateDirectories:YES attributes:nil error:nil];
         NSString *preloadPath = [guestData stringByAppendingPathComponent:@"preloadLibraries.txt"];
         NSString *existing = [NSString stringWithContentsOfFile:preloadPath encoding:NSUTF8StringEncoding error:nil] ?: @"";
-       for (NSString *line in [existing componentsSeparatedByString:@"\n"]) if ([line isEqualToString:selfPath]) return;
-        NSString *updated = existing.length ? [existing stringByAppendingFormat:@"%@%@\n", [existing hasSuffix:@"\n"] ? @"" : @"\n", selfPath] : [selfPath stringByAppendingString:@"\n"];
+        for (NSString *line in [existing componentsSeparatedByString:@"
+"]) if ([line isEqualToString:selfPath]) return;
+        NSString *updated = existing.length ? [existing stringByAppendingFormat:@"%@%@
+", [existing hasSuffix:@"
+"] ? @"" : @"
+", selfPath] : [selfPath stringByAppendingString:@"
+"];
         [updated writeToFile:preloadPath atomically:YES encoding:NSUTF8StringEncoding error:nil];
         NSLog(@"[SSLoopbackEntry] queued preload for %@", guestBundleID);
     }
@@ -1161,14 +1168,6 @@ static void SSLoopbackEntryInit(void) {
             [NSURLProtocol registerClass:SSLEGuideProtocol.class];
 #endif
             NSLog(@"[SSLoopbackEntry] loaded, useLocalVPN=%d", SSLEUseLocalVPN());
-            dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(2 * NSEC_PER_SEC)), dispatch_get_main_queue(), ^{
-                UIWindow *w = nil;
-                for (UIScene *sc in UIApplication.sharedApplication.connectedScenes) if ([sc isKindOfClass:UIWindowScene.class]) { w = ((UIWindowScene *)sc).windows.firstObject; if (w) break; }
-                UILabel *l = [[UILabel alloc] initWithFrame:CGRectMake(16, 60, 300, 30)];
-                l.text = [NSString stringWithFormat:@"插件已加载 %@", NSBundle.mainBundle.bundleIdentifier];
-                l.textColor = UIColor.redColor; l.backgroundColor = UIColor.whiteColor; l.tag = 0x53534C44;
-                [w addSubview:l];
-            });
         }
     });
 }
