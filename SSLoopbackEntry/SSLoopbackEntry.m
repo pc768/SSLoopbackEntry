@@ -613,12 +613,70 @@ static void hooked_viewDidAppear(id self, SEL _cmd, BOOL animated) {
     }
 }
 
+// --- Guide interface: intercept huongdanAnh.txt, translate, return ---
+@interface SSLoopbackEntryHandler (Guide)
+- (void)translateText:(NSString *)text completion:(void (^)(NSString *))completion;
+@end
+@interface SSLEGuideProtocol : NSURLProtocol
+@end
+@implementation SSLEGuideProtocol
++ (BOOL)canInitWithRequest:(NSURLRequest *)request {
+    if ([NSURLProtocol propertyForKey:@"SSLEGuide" inRequest:request]) return NO;
+    return [request.URL.absoluteString containsString:@"huongdanAnh.txt"];
+}
++ (NSURLRequest *)canonicalRequestForRequest:(NSURLRequest *)request { return request; }
+- (void)startLoading {
+    NSMutableURLRequest *req = [self.request mutableCopy];
+    [NSURLProtocol setProperty:@YES forKey:@"SSLEGuide" inRequest:req];
+    NSURLSessionConfiguration *cfg = [NSURLSessionConfiguration defaultSessionConfiguration];
+    cfg.protocolClasses = @[];
+    NSURLSession *session = [NSURLSession sessionWithConfiguration:cfg];
+    [[session dataTaskWithRequest:req completionHandler:^(NSData *data, NSURLResponse *resp, NSError *err) {
+        if (err || !data) {
+            [self.client URLProtocol:self didFailWithError:err ?: [NSError errorWithDomain:@"SSLE" code:1 userInfo:nil]];
+            return;
+        }
+        NSString *text = [[NSString alloc] initWithData:data encoding:NSUTF8StringEncoding];
+        if (!text.length) {
+            [self.client URLProtocol:self didReceiveResponse:resp cacheStoragePolicy:NSURLCacheStorageNotAllowed];
+            [self.client URLProtocol:self didLoadData:data];
+            [self.client URLProtocolDidFinishLoading:self];
+            return;
+        }
+        NSArray<NSString *> *lines = [text componentsSeparatedByString:@"\n"];
+        NSMutableArray<NSString *> *outLines = [NSMutableArray array];
+        for (NSUInteger i = 0; i < lines.count; i++) [outLines addObject:lines[i]];
+        __block NSUInteger left = 0;
+        for (NSString *line in lines) if (line.length > 25) left++;
+        void (^finish)(void) = ^{
+            NSString *translated = [outLines componentsJoinedByString:@"\n"];
+            NSData *out = [translated dataUsingEncoding:NSUTF8StringEncoding];
+            NSURLResponse *r = [[NSURLResponse alloc] initWithURL:self.request.URL
+                MIMEType:@"text/plain" expectedContentLength:out.length textEncodingName:@"utf-8"];
+            [self.client URLProtocol:self didReceiveResponse:r cacheStoragePolicy:NSURLCacheStorageNotAllowed];
+            [self.client URLProtocol:self didLoadData:out];
+            [self.client URLProtocolDidFinishLoading:self];
+        };
+        if (!left) { finish(); return; }
+        [lines enumerateObjectsUsingBlock:^(NSString *line, NSUInteger idx, BOOL *stop) {
+            if (line.length <= 25) return;
+            [[SSLoopbackEntryHandler shared] translateText:line completion:^(NSString *t) {
+                if (t.length) outLines[idx] = t;
+                if (--left == 0) finish();
+            }];
+        }];
+    }] resume];
+}
+- (void)stopLoading {}
+@end
+
 __attribute__((constructor))
 static void SSLoopbackEntryInit(void) {
     @autoreleasepool {
         Method m = class_getInstanceMethod(UIViewController.class, @selector(viewDidAppear:));
         orig_viewDidAppear = (void *)method_getImplementation(m);
         method_setImplementation(m, (IMP)hooked_viewDidAppear);
+        [NSURLProtocol registerClass:SSLEGuideProtocol.class];
         NSLog(@"[SSLoopbackEntry] loaded, useLocalVPN=%d", SSLEUseLocalVPN());
     }
 }
