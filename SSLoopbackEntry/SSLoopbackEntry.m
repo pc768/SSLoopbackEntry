@@ -242,9 +242,10 @@ static BOOL sslePromptedAirplaneOff = NO;
 
 - (void)autoTranslateIn:(UIView *)v depth:(int)depth {
     if (depth > 200) return;
-    if ([v isKindOfClass:UILabel.class]) {
-        UILabel *label = (UILabel *)v;
-        NSString *text = label.text ?: label.attributedText.string;
+    if ([v isKindOfClass:UILabel.class] || [v isKindOfClass:UITextView.class]) {
+        UILabel *label = [v isKindOfClass:UILabel.class] ? (UILabel *)v : nil;
+        UITextView *tv = [v isKindOfClass:UITextView.class] ? (UITextView *)v : nil;
+        NSString *text = label ? (label.text ?: label.attributedText.string) : tv.text;
         if (text.length > 15) {
             NSUInteger letters = 0, ascii = 0;
             for (NSUInteger i = 0; i < text.length; i++) {
@@ -261,8 +262,9 @@ static BOOL sslePromptedAirplaneOff = NO;
                     ssleTranslationPending = [NSMutableSet set];
                 }
                 NSString *cached = ssleTranslationCache[text];
+                if ([cached containsString:@"QUERY LENGTH"] || [cached containsString:@"超过查询长度"]) { [ssleTranslationCache removeObjectForKey:text]; cached = nil; }
                 if (cached.length) {
-                    label.text = cached;
+                    if (label) label.text = cached; else tv.text = cached;
                 } else if (![ssleTranslationPending containsObject:text]) {
                     [ssleTranslationPending addObject:text];
                     [self translateText:text completion:^(NSString *translated) {
