@@ -226,8 +226,71 @@ static BOOL sslePromptedAirplaneOff = NO;
         ssleBadgeFixed = NO;
         ssleIconFixed = NO;
         [self relabelDiagnosticIn:key depth:0];
+        [self autoTranslateIn:key depth:0];
     }
     [self probeLoopbackIfNeeded];
+}
+
+// --- Auto-translate long English labels (guide pages) ---
+static NSMutableDictionary<NSString *, NSString *> *ssleTranslationCache;
+static NSMutableSet<NSString *> *ssleTranslationPending;
+
+- (void)autoTranslateIn:(UIView *)v depth:(int)depth {
+    if (depth > 60) return;
+    if ([v isKindOfClass:UILabel.class]) {
+        UILabel *label = (UILabel *)v;
+        NSString *text = label.text;
+        if (text.length > 25) {
+            NSUInteger letters = 0, ascii = 0;
+            for (NSUInteger i = 0; i < text.length; i++) {
+                unichar c = [text characterAtIndex:i];
+                if ((c >= 'A' && c <= 'Z') || (c >= 'a' && c <= 'z')) letters++;
+                if (c < 128) ascii++;
+            }
+            if (letters > 20 && ascii * 10 > text.length * 8) {
+                if (!ssleTranslationCache) {
+                    ssleTranslationCache = [[NSUserDefaults.standardUserDefaults
+                        dictionaryForKey:@"SSLETranslationCache"] mutableCopy]
+                        ?: [NSMutableDictionary dictionary];
+                    ssleTranslationPending = [NSMutableSet set];
+                }
+                NSString *cached = ssleTranslationCache[text];
+                if (cached.length) {
+                    label.text = cached;
+                } else if (![ssleTranslationPending containsObject:text]) {
+                    [ssleTranslationPending addObject:text];
+                    NSString *q = [text stringByAddingPercentEncodingWithAllowedCharacters:
+                        NSCharacterSet.URLQueryAllowedCharacterSet];
+                    NSString *urlString = [NSString stringWithFormat:
+                        @"https://api.mymemory.translated.net/get?q=%@&langpair=en%%7Czh-CN", q];
+                    NSURL *url = [NSURL URLWithString:urlString];
+                    if (url) {
+                        [[[NSURLSession sharedSession] dataTaskWithURL:url
+                            completionHandler:^(NSData *data, NSURLResponse *resp, NSError *err) {
+                            dispatch_async(dispatch_get_main_queue(), ^{
+                                [ssleTranslationPending removeObject:text];
+                                if (!data) return;
+                                NSDictionary *json = [NSJSONSerialization JSONObjectWithData:data
+                                    options:0 error:nil];
+                                NSString *translated = json[@"responseData"][@"translatedText"];
+                                if ([translated isKindOfClass:NSString.class] &&
+                                    translated.length && ![translated isEqualToString:text]) {
+                                    ssleTranslationCache[text] = translated;
+                                    [NSUserDefaults.standardUserDefaults
+                                        setObject:ssleTranslationCache
+                                           forKey:@"SSLETranslationCache"];
+                                }
+                            });
+                        }] resume];
+                    }
+                }
+            }
+        }
+    }
+    for (UIView *sub in v.subviews) {
+        if (sub.tag == 0x53534C45) continue;
+        [self autoTranslateIn:sub depth:depth + 1];
+    }
 }
 
 // --- Diagnostic item 1: show loopback status instead of LocalDevVPN ---
