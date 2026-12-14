@@ -53,6 +53,9 @@ static void SSLEApplyMode(BOOL useLocalVPN) {
     [d synchronize];
 }
 
+@interface SSLETranslate : NSObject
++ (void)translate:(NSString *)text completion:(void (^)(NSString * _Nullable))completion;
+@end
 @interface SSLoopbackEntryHandler : NSObject
 + (instancetype)shared;
 - (void)showPanelFrom:(UIViewController *)presenter;
@@ -227,70 +230,21 @@ static BOOL sslePromptedAirplaneOff = NO;
         ssleIconFixed = NO;
         [self relabelDiagnosticIn:key depth:0];
         ssleAutoTranslateFound = 0;
+        [self autoTranslateIn:key depth:0];
     }
     [self probeLoopbackIfNeeded];
 }
 
 // --- Auto-translate long English labels (guide pages) ---
 - (void)translateText:(NSString *)text completion:(void (^)(NSString *))completion {
-    NSMutableArray<NSString *> *chunks = [NSMutableArray array];
-    NSMutableString *cur = [NSMutableString string];
-    NSMutableArray<NSString *> *parts = [NSMutableArray array];
-    for (NSString *part in [text componentsSeparatedByString:@". "]) {
-        NSString *rest = part;
-        while (rest.length > 350) {
-            NSRange cut = [rest rangeOfString:@" " options:NSBackwardsSearch
-                range:NSMakeRange(0, 350)];
-            NSUInteger at = cut.location == NSNotFound ? 350 : cut.location;
-            [parts addObject:[rest substringToIndex:at]];
-            rest = [rest substringFromIndex:at];
-        }
-        [parts addObject:rest];
-    }
-    for (NSString *part in parts) {
-        if (cur.length + part.length > 350 && cur.length) {
-            [chunks addObject:[cur copy]];
-            [cur setString:@""];
-        }
-        if (cur.length) [cur appendString:@". "];
-        [cur appendString:part];
-    }
-    if (cur.length) [chunks addObject:[cur copy]];
-    NSMutableArray<NSString *> *results = [NSMutableArray array];
-    for (NSUInteger i = 0; i < chunks.count; i++) [results addObject:@""];
-    __block NSUInteger remaining = chunks.count;
-    if (!remaining) { completion(nil); return; }
-    [chunks enumerateObjectsUsingBlock:^(NSString *chunk, NSUInteger idx, BOOL *stop) {
-        NSString *q = [chunk stringByAddingPercentEncodingWithAllowedCharacters:
-            NSCharacterSet.URLQueryAllowedCharacterSet];
-        NSString *urlString = [NSString stringWithFormat:
-            @"https://api.mymemory.translated.net/get?q=%@&langpair=en%%7Czh-CN", q];
-        NSURL *url = [NSURL URLWithString:urlString];
-        [[[NSURLSession sharedSession] dataTaskWithURL:url
-            completionHandler:^(NSData *data, NSURLResponse *resp, NSError *err) {
-            dispatch_async(dispatch_get_main_queue(), ^{
-                NSString *translated = chunk;
-                if (data) {
-                    NSDictionary *json = [NSJSONSerialization JSONObjectWithData:data
-                        options:0 error:nil];
-                    NSString *t = json[@"responseData"][@"translatedText"];
-                    if ([t isKindOfClass:NSString.class] && t.length &&
-                        ![t containsString:@"MYMEMORY WARNING"] && ![t containsString:@"QUERY LENGTH LIMIT"]) translated = t;
-                }
-                results[idx] = translated;
-                if (--remaining == 0) completion([results componentsJoinedByString:@""]);
-            });
-        }] resume];
-    }];
+    [SSLETranslate translate:text completion:completion];
 }
 
 - (void)autoTranslateIn:(UIView *)v depth:(int)depth {
     if (depth > 200) return;
-    BOOL isLabel = [v isKindOfClass:UILabel.class];
-    if (isLabel || v.accessibilityLabel.length > 25) {
-        UILabel *label = isLabel ? (UILabel *)v : nil;
-        NSString *text = isLabel ? (label.text ?: label.attributedText.string)
-                                 : v.accessibilityLabel;
+    if ([v isKindOfClass:UILabel.class]) {
+        UILabel *label = (UILabel *)v;
+        NSString *text = label.text ?: label.attributedText.string;
         if (text.length > 15) {
             NSUInteger letters = 0, ascii = 0;
             for (NSUInteger i = 0; i < text.length; i++) {
@@ -308,22 +262,7 @@ static BOOL sslePromptedAirplaneOff = NO;
                 }
                 NSString *cached = ssleTranslationCache[text];
                 if (cached.length) {
-                    if (label) {
-                        label.text = cached;
-                    } else {
-                        UILabel *overlay = [v viewWithTag:0x53534C46];
-                        if (!overlay) {
-                            overlay = [[UILabel alloc] initWithFrame:v.bounds];
-                            overlay.tag = 0x53534C46;
-                            overlay.numberOfLines = 0;
-                            overlay.font = [UIFont systemFontOfSize:16];
-                            overlay.backgroundColor = UIColor.whiteColor;
-                            overlay.autoresizingMask = UIViewAutoresizingFlexibleWidth | UIViewAutoresizingFlexibleHeight;
-                            [v addSubview:overlay];
-                        }
-                        overlay.frame = v.bounds;
-                        overlay.text = cached;
-                    }
+                    label.text = cached;
                 } else if (![ssleTranslationPending containsObject:text]) {
                     [ssleTranslationPending addObject:text];
                     [self translateText:text completion:^(NSString *translated) {
@@ -601,9 +540,6 @@ static void hooked_viewDidAppear(id self, SEL _cmd, BOOL animated) {
 // --- Guide interface: intercept huongdanAnh.txt, translate, return ---
 @interface SSLoopbackEntryHandler (Guide)
 - (void)translateText:(NSString *)text completion:(void (^)(NSString *))completion;
-@end
-@interface SSLETranslate : NSObject
-+ (void)translate:(NSString *)text completion:(void (^)(NSString * _Nullable))completion;
 @end
 @interface SSLEGuideProtocol : NSURLProtocol
 @end
