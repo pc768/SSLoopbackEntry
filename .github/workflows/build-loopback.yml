@@ -19,18 +19,21 @@ jobs:
           SDK=$(xcrun --sdk iphoneos --show-sdk-path)
           mkdir -p dist
           TOOLCHAIN=$(dirname $(dirname $(xcrun --find swiftc)))
-          clang -arch arm64 -isysroot "$SDK" -miphoneos-version-min=15.0 -fobjc-arc \
-            -c -o dist/SSLoopbackEntry.o SSLoopbackEntry/SSLoopbackEntry.m
-          swiftc -target arm64-apple-ios15.0 -sdk "$SDK" -parse-as-library \
-            -emit-library -o dist/SSLoopbackEntry.dylib \
-            SSLoopbackEntry/SSLETranslate.swift dist/SSLoopbackEntry.o \
-            -Xlinker -framework -Xlinker UIKit \
-            -Xlinker -framework -Xlinker Foundation \
-            -Xlinker -framework -Xlinker CoreGraphics \
-            -Xlinker -weak_framework -Xlinker Translation \
-            -Xlinker -install_name -Xlinker @rpath/SSLoopbackEntry.dylib
-          file dist/SSLoopbackEntry.dylib
-          shasum -a 256 dist/SSLoopbackEntry.dylib | tee dist/SSLoopbackEntry.dylib.sha256
+          for spec in "SSLoopbackEntry:" "GuideTranslate:SSLE_NO_LOOPBACK" "LoopbackButton:SSLE_NO_TRANSLATE"; do
+            name="${spec%%:*}"; def="${spec#*:}"
+            clang -arch arm64 -isysroot "$SDK" -miphoneos-version-min=15.0 -fobjc-arc \
+              ${def:+-D$def} -c -o dist/$name.o SSLoopbackEntry/SSLoopbackEntry.m
+            swiftc -target arm64-apple-ios15.0 -sdk "$SDK" -parse-as-library \
+              -emit-library -o dist/$name.dylib \
+              SSLoopbackEntry/SSLETranslate.swift dist/$name.o \
+              -Xlinker -framework -Xlinker UIKit \
+              -Xlinker -framework -Xlinker Foundation \
+              -Xlinker -framework -Xlinker CoreGraphics \
+              -Xlinker -weak_framework -Xlinker Translation \
+              -Xlinker -install_name -Xlinker @rpath/$name.dylib
+          done
+          file dist/*.dylib
+          shasum -a 256 dist/*.dylib | tee dist/sha256.txt
 
       - uses: actions/upload-artifact@v4
         with:
