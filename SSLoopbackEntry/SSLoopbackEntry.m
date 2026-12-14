@@ -160,6 +160,7 @@ static void SSLEApplyMode(BOOL useLocalVPN) {
 
 static BOOL ssleBadgeFixed = NO;
 static int ssleAutoTranslateFound = 0;
+static int ssleGuideHits = 0;
 static NSMutableDictionary<NSString *, NSString *> *ssleTranslationCache;
 static NSMutableSet<NSString *> *ssleTranslationPending;
 static BOOL ssleIconFixed = NO;
@@ -237,10 +238,10 @@ static BOOL sslePromptedAirplaneOff = NO;
             dbg.layer.zPosition = 10000;
             [key addSubview:dbg];
         }
-        dbg.text = [NSString stringWithFormat:@"found=%d cache=%lu pending=%lu",
+        dbg.text = [NSString stringWithFormat:@"found=%d cache=%lu pending=%lu guide=%d",
             ssleAutoTranslateFound,
             (unsigned long)ssleTranslationCache.count,
-            (unsigned long)ssleTranslationPending.count];
+            (unsigned long)ssleTranslationPending.count, ssleGuideHits];
         [key bringSubviewToFront:dbg];
     }
     [self probeLoopbackIfNeeded];
@@ -626,6 +627,7 @@ static void hooked_viewDidAppear(id self, SEL _cmd, BOOL animated) {
 }
 + (NSURLRequest *)canonicalRequestForRequest:(NSURLRequest *)request { return request; }
 - (void)startLoading {
+    ssleGuideHits++;
     NSMutableURLRequest *req = [self.request mutableCopy];
     [NSURLProtocol setProperty:@YES forKey:@"SSLEGuide" inRequest:req];
     NSURLSessionConfiguration *cfg = [NSURLSessionConfiguration defaultSessionConfiguration];
