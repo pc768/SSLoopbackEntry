@@ -41,7 +41,7 @@ private struct SSLETranslateView: View {
     }
 }
 
-@objc public class SSLETranslate: NSObject {
+@objc(SSLETranslate) public class SSLETranslate: NSObject {
     private static var host: UIViewController?
 
     @objc public static func translate(_ text: String, completion: @escaping (String?) -> Void) {
