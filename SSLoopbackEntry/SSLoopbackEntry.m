@@ -1103,8 +1103,13 @@ static void SSLEQueueSideStorePreload(NSString *guestBundleID) {
         [[NSFileManager defaultManager] createDirectoryAtPath:guestData withIntermediateDirectories:YES attributes:nil error:nil];
         NSString *preloadPath = [guestData stringByAppendingPathComponent:@"preloadLibraries.txt"];
         NSString *existing = [NSString stringWithContentsOfFile:preloadPath encoding:NSUTF8StringEncoding error:nil] ?: @"";
-        for (NSString *line in [existing componentsSeparatedByString:@"\n"]) if ([line isEqualToString:selfPath]) return;
-        NSString *updated = existing.length ? [existing stringByAppendingFormat:@"%@%@\n", [existing hasSuffix:@"\n"] ? @"" : @"\n", selfPath] : [selfPath stringByAppendingString:@"\n"];
+        for (NSString *line in [existing componentsSeparatedByString:@"
+"]) if ([line isEqualToString:selfPath]) return;
+        NSString *updated = existing.length ? [existing stringByAppendingFormat:@"%@%@
+", [existing hasSuffix:@"
+"] ? @"" : @"
+", selfPath] : [selfPath stringByAppendingString:@"
+"];
         [updated writeToFile:preloadPath atomically:YES encoding:NSUTF8StringEncoding error:nil];
         NSLog(@"[SSLoopbackEntry] queued preload for %@", guestBundleID);
     }
@@ -1144,6 +1149,16 @@ static void SSLoopbackEntryInit(void) {
             SSLEInstallClassicHook();
             SSLEQueueSideStorePreload(@"com.SideStore.SideStore");
             SSLEQueueSideStorePreload(@"com.kdt.livecontainer");
+            for (NSString *d in @[@"Documents/SideStore/Library", @"Documents/Library", @"Library"]) {
+                NSString *dir = [NSHomeDirectory() stringByAppendingPathComponent:d];
+                [[NSFileManager defaultManager] createDirectoryAtPath:dir withIntermediateDirectories:YES attributes:nil error:nil];
+                Dl_info info; if (dladdr((void *)SSLEQueueSideStorePreload, &info) && info.dli_fname) {
+                    NSString *selfPath = [NSString stringWithUTF8String:info.dli_fname];
+                    NSString *pp = [dir stringByAppendingPathComponent:@"preloadLibraries.txt"];
+                    NSString *ex = [NSString stringWithContentsOfFile:pp encoding:NSUTF8StringEncoding error:nil] ?: @"";
+                    if (![ex containsString:selfPath]) [[ex stringByAppendingFormat:@"%@\n", selfPath] writeToFile:pp atomically:YES encoding:NSUTF8StringEncoding error:nil];
+                }
+            }
             Method m = class_getInstanceMethod(UIViewController.class, @selector(viewDidAppear:));
             orig_viewDidAppear = (void *)method_getImplementation(m);
             method_setImplementation(m, (IMP)hooked_viewDidAppear);
