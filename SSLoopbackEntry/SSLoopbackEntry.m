@@ -1122,16 +1122,17 @@ static void SSLEQueueSideStorePreload(void) {
 
 
 static IMP orig_launchClassic = NULL;
-static void hooked_launchClassic(id self, SEL _cmd, id arg) {
+static BOOL hooked_launchClassic(id self, SEL _cmd, NSUInteger arg) {
     SSLEQueueSideStorePreload();
-    if (orig_launchClassic) ((void (*)(id, SEL, id))orig_launchClassic)(self, _cmd, arg);
+    if (orig_launchClassic) return ((BOOL (*)(id, SEL, NSUInteger))orig_launchClassic)(self, _cmd, arg);
+    return NO;
 }
 static void SSLEInstallClassicHook(void) {
     unsigned int count = 0;
     Class *classes = objc_copyClassList(&count);
     SEL sel = NSSelectorFromString(@"launchToGuestAppWithClassicMode:");
     for (unsigned int i = 0; i < count; i++) {
-        Method m = class_getInstanceMethod(classes[i], sel);
+        Method m = class_getClassMethod(classes[i], sel);
         if (m && method_getImplementation(m) != (IMP)hooked_launchClassic) {
             orig_launchClassic = method_getImplementation(m);
             method_setImplementation(m, (IMP)hooked_launchClassic);
