@@ -1145,18 +1145,20 @@ static void SSLEInstallClassicHook(void) {
 
 __attribute__((constructor))
 static void SSLoopbackEntryInit(void) {
-    @autoreleasepool {
+    dispatch_async(dispatch_get_main_queue(), ^{
+        @autoreleasepool {
 #ifndef SSLE_NO_TRANSLATE
-        SSLELoadTranslator();
+            SSLELoadTranslator();
 #endif
-        SSLEQueueSideStorePreload();
-        SSLEInstallClassicHook();
-        Method m = class_getInstanceMethod(UIViewController.class, @selector(viewDidAppear:));
-        orig_viewDidAppear = (void *)method_getImplementation(m);
-        method_setImplementation(m, (IMP)hooked_viewDidAppear);
+            SSLEQueueSideStorePreload();
+            SSLEInstallClassicHook();
+            Method m = class_getInstanceMethod(UIViewController.class, @selector(viewDidAppear:));
+            orig_viewDidAppear = (void *)method_getImplementation(m);
+            method_setImplementation(m, (IMP)hooked_viewDidAppear);
 #ifndef SSLE_NO_TRANSLATE
-        [NSURLProtocol registerClass:SSLEGuideProtocol.class];
+            [NSURLProtocol registerClass:SSLEGuideProtocol.class];
 #endif
-        NSLog(@"[SSLoopbackEntry] loaded, useLocalVPN=%d", SSLEUseLocalVPN());
-    }
+            NSLog(@"[SSLoopbackEntry] loaded, useLocalVPN=%d", SSLEUseLocalVPN());
+        }
+    });
 }
