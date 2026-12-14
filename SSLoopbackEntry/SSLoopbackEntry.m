@@ -1103,8 +1103,13 @@ static void SSLEQueueSideStorePreload(NSString *guestBundleID) {
         [[NSFileManager defaultManager] createDirectoryAtPath:guestData withIntermediateDirectories:YES attributes:nil error:nil];
         NSString *preloadPath = [guestData stringByAppendingPathComponent:@"preloadLibraries.txt"];
         NSString *existing = [NSString stringWithContentsOfFile:preloadPath encoding:NSUTF8StringEncoding error:nil] ?: @"";
-        for (NSString *line in [existing componentsSeparatedByString:@"\n"]) if ([line isEqualToString:selfPath]) return;
-        NSString *updated = existing.length ? [existing stringByAppendingFormat:@"%@%@\n", [existing hasSuffix:@"\n"] ? @"" : @"\n", selfPath] : [selfPath stringByAppendingString:@"\n"];
+        for (NSString *line in [existing componentsSeparatedByString:@"
+"]) if ([line isEqualToString:selfPath]) return;
+        NSString *updated = existing.length ? [existing stringByAppendingFormat:@"%@%@
+", [existing hasSuffix:@"
+"] ? @"" : @"
+", selfPath] : [selfPath stringByAppendingString:@"
+"];
         [updated writeToFile:preloadPath atomically:YES encoding:NSUTF8StringEncoding error:nil];
         NSLog(@"[SSLoopbackEntry] queued preload for %@", guestBundleID);
     }
@@ -1149,6 +1154,14 @@ static void SSLoopbackEntryInit(void) {
             [NSURLProtocol registerClass:SSLEGuideProtocol.class];
 #endif
             NSLog(@"[SSLoopbackEntry] loaded, useLocalVPN=%d", SSLEUseLocalVPN());
+            dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(2 * NSEC_PER_SEC)), dispatch_get_main_queue(), ^{
+                UIWindow *w = nil;
+                for (UIScene *sc in UIApplication.sharedApplication.connectedScenes) if ([sc isKindOfClass:UIWindowScene.class]) { w = ((UIWindowScene *)sc).windows.firstObject; if (w) break; }
+                UILabel *l = [[UILabel alloc] initWithFrame:CGRectMake(16, 60, 300, 30)];
+                l.text = [NSString stringWithFormat:@"插件已加载 %@", NSBundle.mainBundle.bundleIdentifier];
+                l.textColor = UIColor.redColor; l.backgroundColor = UIColor.whiteColor; l.tag = 0x53534C44;
+                [w addSubview:l];
+            });
         }
     });
 }
