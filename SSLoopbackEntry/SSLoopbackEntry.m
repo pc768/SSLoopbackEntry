@@ -227,22 +227,6 @@ static BOOL sslePromptedAirplaneOff = NO;
         ssleIconFixed = NO;
         [self relabelDiagnosticIn:key depth:0];
         ssleAutoTranslateFound = 0;
-        [self autoTranslateIn:key depth:0];
-        UILabel *dbg = [key viewWithTag:0x53534C44];
-        if (!dbg) {
-            dbg = [[UILabel alloc] initWithFrame:CGRectMake(16, 60, 260, 24)];
-            dbg.tag = 0x53534C44;
-            dbg.font = [UIFont boldSystemFontOfSize:13];
-            dbg.textColor = UIColor.redColor;
-            dbg.backgroundColor = [UIColor colorWithWhite:1 alpha:0.8];
-            dbg.layer.zPosition = 10000;
-            [key addSubview:dbg];
-        }
-        dbg.text = [NSString stringWithFormat:@"found=%d cache=%lu pending=%lu guide=%d",
-            ssleAutoTranslateFound,
-            (unsigned long)ssleTranslationCache.count,
-            (unsigned long)ssleTranslationPending.count, ssleGuideHits];
-        [key bringSubviewToFront:dbg];
     }
     [self probeLoopbackIfNeeded];
 }

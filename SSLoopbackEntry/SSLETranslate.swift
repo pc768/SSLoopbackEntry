@@ -19,7 +19,7 @@ private struct SSLETranslateView: View {
                 do {
                     let lines = text.components(separatedBy: "\n")
                     var out = lines
-                    let idx = lines.indices.filter { lines[$0].count > 25 }
+                    let idx = lines.indices.filter { lines[$0].count > 3 && !lines[$0].hasPrefix("http") }
                     let requests = idx.map {
                         TranslationSession.Request(sourceText: lines[$0], clientIdentifier: String($0))
                     }
