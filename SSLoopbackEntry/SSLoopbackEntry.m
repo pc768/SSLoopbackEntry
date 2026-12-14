@@ -77,8 +77,6 @@ static void SSLEApplyMode(BOOL useLocalVPN) {
 }
 
 - (void)ensureFloatingButton {
-    NSString *bid = NSBundle.mainBundle.bundleIdentifier ?: @"";
-    if (![bid.lowercaseString containsString:@"livecontainer"] && ![bid.lowercaseString containsString:@"sidestore"]) return;
     [self startVisibilityTimer];
 }
 
@@ -161,14 +159,15 @@ static void SSLEApplyMode(BOOL useLocalVPN) {
 }
 
 static BOOL ssleBadgeFixed = NO;
+static int ssleAutoTranslateFound = 0;
+static NSMutableDictionary<NSString *, NSString *> *ssleTranslationCache;
+static NSMutableSet<NSString *> *ssleTranslationPending;
 static BOOL ssleIconFixed = NO;
 static BOOL ssleSawDiagnosticFail = NO;
 static BOOL sslePromptedAirplaneOn = NO;
 static BOOL sslePromptedAirplaneOff = NO;
 
 - (void)updateVisibility {
-    NSString *bid = NSBundle.mainBundle.bundleIdentifier ?: @"";
-    if (![bid.lowercaseString containsString:@"livecontainer"] && ![bid.lowercaseString containsString:@"sidestore"]) return;
     [self startVisibilityTimer];
     // Substring markers unique to the built-in SideStore settings page.
     static NSArray<NSString *> *markers;
@@ -226,28 +225,82 @@ static BOOL sslePromptedAirplaneOff = NO;
         ssleBadgeFixed = NO;
         ssleIconFixed = NO;
         [self relabelDiagnosticIn:key depth:0];
+        ssleAutoTranslateFound = 0;
         [self autoTranslateIn:key depth:0];
+        UILabel *dbg = [key viewWithTag:0x53534C44];
+        if (!dbg) {
+            dbg = [[UILabel alloc] initWithFrame:CGRectMake(16, 60, 260, 24)];
+            dbg.tag = 0x53534C44;
+            dbg.font = [UIFont boldSystemFontOfSize:13];
+            dbg.textColor = UIColor.redColor;
+            dbg.backgroundColor = [UIColor colorWithWhite:1 alpha:0.8];
+            dbg.layer.zPosition = 10000;
+            [key addSubview:dbg];
+        }
+        dbg.text = [NSString stringWithFormat:@"found=%d cache=%lu pending=%lu",
+            ssleAutoTranslateFound,
+            (unsigned long)ssleTranslationCache.count,
+            (unsigned long)ssleTranslationPending.count];
+        [key bringSubviewToFront:dbg];
     }
     [self probeLoopbackIfNeeded];
 }
 
 // --- Auto-translate long English labels (guide pages) ---
-static NSMutableDictionary<NSString *, NSString *> *ssleTranslationCache;
-static NSMutableSet<NSString *> *ssleTranslationPending;
+- (void)translateText:(NSString *)text completion:(void (^)(NSString *))completion {
+    NSMutableArray<NSString *> *chunks = [NSMutableArray array];
+    NSMutableString *cur = [NSMutableString string];
+    for (NSString *part in [text componentsSeparatedByString:@". "]) {
+        if (cur.length + part.length > 350 && cur.length) {
+            [chunks addObject:[cur copy]];
+            [cur setString:@""];
+        }
+        if (cur.length) [cur appendString:@". "];
+        [cur appendString:part];
+    }
+    if (cur.length) [chunks addObject:[cur copy]];
+    NSMutableArray<NSString *> *results = [NSMutableArray array];
+    for (NSUInteger i = 0; i < chunks.count; i++) [results addObject:@""];
+    __block NSUInteger remaining = chunks.count;
+    if (!remaining) { completion(nil); return; }
+    [chunks enumerateObjectsUsingBlock:^(NSString *chunk, NSUInteger idx, BOOL *stop) {
+        NSString *q = [chunk stringByAddingPercentEncodingWithAllowedCharacters:
+            NSCharacterSet.URLQueryAllowedCharacterSet];
+        NSString *urlString = [NSString stringWithFormat:
+            @"https://api.mymemory.translated.net/get?q=%@&langpair=en%%7Czh-CN", q];
+        NSURL *url = [NSURL URLWithString:urlString];
+        [[[NSURLSession sharedSession] dataTaskWithURL:url
+            completionHandler:^(NSData *data, NSURLResponse *resp, NSError *err) {
+            dispatch_async(dispatch_get_main_queue(), ^{
+                NSString *translated = chunk;
+                if (data) {
+                    NSDictionary *json = [NSJSONSerialization JSONObjectWithData:data
+                        options:0 error:nil];
+                    NSString *t = json[@"responseData"][@"translatedText"];
+                    if ([t isKindOfClass:NSString.class] && t.length &&
+                        ![t containsString:@"MYMEMORY WARNING"]) translated = t;
+                }
+                results[idx] = translated;
+                if (--remaining == 0) completion([results componentsJoinedByString:@""]);
+            });
+        }] resume];
+    }];
+}
 
 - (void)autoTranslateIn:(UIView *)v depth:(int)depth {
     if (depth > 60) return;
     if ([v isKindOfClass:UILabel.class]) {
         UILabel *label = (UILabel *)v;
-        NSString *text = label.text;
-        if (text.length > 25) {
+        NSString *text = label.text ?: label.attributedText.string;
+        if (text.length > 15) {
             NSUInteger letters = 0, ascii = 0;
             for (NSUInteger i = 0; i < text.length; i++) {
                 unichar c = [text characterAtIndex:i];
                 if ((c >= 'A' && c <= 'Z') || (c >= 'a' && c <= 'z')) letters++;
                 if (c < 128) ascii++;
             }
-            if (letters > 20 && ascii * 10 > text.length * 8) {
+            if (letters > 12 && ascii * 10 > text.length * 8) {
+                ssleAutoTranslateFound++;
                 if (!ssleTranslationCache) {
                     ssleTranslationCache = [[NSUserDefaults.standardUserDefaults
                         dictionaryForKey:@"SSLETranslationCache"] mutableCopy]
@@ -259,30 +312,15 @@ static NSMutableSet<NSString *> *ssleTranslationPending;
                     label.text = cached;
                 } else if (![ssleTranslationPending containsObject:text]) {
                     [ssleTranslationPending addObject:text];
-                    NSString *q = [text stringByAddingPercentEncodingWithAllowedCharacters:
-                        NSCharacterSet.URLQueryAllowedCharacterSet];
-                    NSString *urlString = [NSString stringWithFormat:
-                        @"https://api.mymemory.translated.net/get?q=%@&langpair=en%%7Czh-CN", q];
-                    NSURL *url = [NSURL URLWithString:urlString];
-                    if (url) {
-                        [[[NSURLSession sharedSession] dataTaskWithURL:url
-                            completionHandler:^(NSData *data, NSURLResponse *resp, NSError *err) {
-                            dispatch_async(dispatch_get_main_queue(), ^{
-                                [ssleTranslationPending removeObject:text];
-                                if (!data) return;
-                                NSDictionary *json = [NSJSONSerialization JSONObjectWithData:data
-                                    options:0 error:nil];
-                                NSString *translated = json[@"responseData"][@"translatedText"];
-                                if ([translated isKindOfClass:NSString.class] &&
-                                    translated.length && ![translated isEqualToString:text]) {
-                                    ssleTranslationCache[text] = translated;
-                                    [NSUserDefaults.standardUserDefaults
-                                        setObject:ssleTranslationCache
-                                           forKey:@"SSLETranslationCache"];
-                                }
-                            });
-                        }] resume];
-                    }
+                    [self translateText:text completion:^(NSString *translated) {
+                        [ssleTranslationPending removeObject:text];
+                        if (translated.length && ![translated isEqualToString:text]) {
+                            ssleTranslationCache[text] = translated;
+                            [NSUserDefaults.standardUserDefaults
+                                setObject:ssleTranslationCache
+                                   forKey:@"SSLETranslationCache"];
+                        }
+                    }];
                 }
             }
         }
