@@ -1094,45 +1094,41 @@ static void hooked_viewDidAppear(id self, SEL _cmd, BOOL animated) {
 @end
 
 
-static void SSLEQueueSideStorePreload(void) {
+static void SSLEQueueSideStorePreload(NSString *guestBundleID) {
     @autoreleasepool {
         Dl_info info;
         if (!dladdr((void *)SSLEQueueSideStorePreload, &info) || !info.dli_fname) return;
         NSString *selfPath = [NSString stringWithUTF8String:info.dli_fname];
-        NSString *home = NSHomeDirectory();
-        NSFileManager *fm = NSFileManager.defaultManager;
-        NSString *tweaksDir = [home stringByAppendingPathComponent:@"Documents/Tweaks"];
-        [fm createDirectoryAtPath:tweaksDir withIntermediateDirectories:YES attributes:nil error:nil];
-        NSString *dest = [tweaksDir stringByAppendingPathComponent:selfPath.lastPathComponent];
-        if (![selfPath isEqualToString:dest]) {
-            [fm removeItemAtPath:dest error:nil];
-            [fm copyItemAtPath:selfPath toPath:dest error:nil];
-        }
-        NSString *libDir = [home stringByAppendingPathComponent:@"Library"];
-        [fm createDirectoryAtPath:libDir withIntermediateDirectories:YES attributes:nil error:nil];
-        NSString *preload = [libDir stringByAppendingPathComponent:@"preloadLibraries.txt"];
-        NSString *existing = [NSString stringWithContentsOfFile:preload encoding:NSUTF8StringEncoding error:nil] ?: @"";
-        if (![existing containsString:dest]) {
-            NSString *updated = existing.length ? [existing stringByAppendingFormat:@"\n%@\n", dest] : [dest stringByAppendingString:@"\n"];
-            [updated writeToFile:preload atomically:YES encoding:NSUTF8StringEncoding error:nil];
-        }
-        NSLog(@"[SSLoopbackEntry] preload queued=%@", dest);
+        NSString *guestData = [NSString stringWithFormat:@"%@/Library/Containers/Data/Application/%@/Library", NSHomeDirectory(), guestBundleID];
+        [[NSFileManager defaultManager] createDirectoryAtPath:guestData withIntermediateDirectories:YES attributes:nil error:nil];
+        NSString *preloadPath = [guestData stringByAppendingPathComponent:@"preloadLibraries.txt"];
+        NSString *existing = [NSString stringWithContentsOfFile:preloadPath encoding:NSUTF8StringEncoding error:nil] ?: @"";
+        for (NSString *line in [existing componentsSeparatedByString:@"
+"]) if ([line isEqualToString:selfPath]) return;
+        NSString *updated = existing.length ? [existing stringByAppendingFormat:@"%@%@
+", [existing hasSuffix:@"
+"] ? @"" : @"
+", selfPath] : [selfPath stringByAppendingString:@"
+"];
+        [updated writeToFile:preloadPath atomically:YES encoding:NSUTF8StringEncoding error:nil];
+        NSLog(@"[SSLoopbackEntry] queued preload for %@", guestBundleID);
     }
 }
 
 
 static IMP orig_launchClassic = NULL;
-static BOOL hooked_launchClassic(id self, SEL _cmd, NSUInteger arg) {
-    SSLEQueueSideStorePreload();
-    if (orig_launchClassic) return ((BOOL (*)(id, SEL, NSUInteger))orig_launchClassic)(self, _cmd, arg);
-    return NO;
+static void hooked_launchClassic(id self, SEL _cmd, id appInfo) {
+    NSString *guestBundleID = nil;
+    @try { guestBundleID = [appInfo valueForKey:@"bundleIdentifier"]; } @catch (__unused NSException *e) {}
+    if (guestBundleID.length) SSLEQueueSideStorePreload(guestBundleID);
+    if (orig_launchClassic) ((void (*)(id, SEL, id))orig_launchClassic)(self, _cmd, appInfo);
 }
 static void SSLEInstallClassicHook(void) {
     unsigned int count = 0;
     Class *classes = objc_copyClassList(&count);
     SEL sel = NSSelectorFromString(@"launchToGuestAppWithClassicMode:");
     for (unsigned int i = 0; i < count; i++) {
-        Method m = class_getClassMethod(classes[i], sel);
+        Method m = class_getInstanceMethod(classes[i], sel);
         if (m && method_getImplementation(m) != (IMP)hooked_launchClassic) {
             orig_launchClassic = method_getImplementation(m);
             method_setImplementation(m, (IMP)hooked_launchClassic);
@@ -1150,7 +1146,6 @@ static void SSLoopbackEntryInit(void) {
 #ifndef SSLE_NO_TRANSLATE
             SSLELoadTranslator();
 #endif
-            SSLEQueueSideStorePreload();
             SSLEInstallClassicHook();
             Method m = class_getInstanceMethod(UIViewController.class, @selector(viewDidAppear:));
             orig_viewDidAppear = (void *)method_getImplementation(m);
