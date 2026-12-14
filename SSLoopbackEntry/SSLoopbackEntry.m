@@ -1120,6 +1120,28 @@ static void SSLEQueueSideStorePreload(void) {
     }
 }
 
+
+static IMP orig_launchClassic = NULL;
+static void hooked_launchClassic(id self, SEL _cmd, id arg) {
+    SSLEQueueSideStorePreload();
+    if (orig_launchClassic) ((void (*)(id, SEL, id))orig_launchClassic)(self, _cmd, arg);
+}
+static void SSLEInstallClassicHook(void) {
+    unsigned int count = 0;
+    Class *classes = objc_copyClassList(&count);
+    SEL sel = NSSelectorFromString(@"launchToGuestAppWithClassicMode:");
+    for (unsigned int i = 0; i < count; i++) {
+        Method m = class_getInstanceMethod(classes[i], sel);
+        if (m && method_getImplementation(m) != (IMP)hooked_launchClassic) {
+            orig_launchClassic = method_getImplementation(m);
+            method_setImplementation(m, (IMP)hooked_launchClassic);
+            NSLog(@"[SSLoopbackEntry] classic launch hook ready %@", NSStringFromClass(classes[i]));
+            break;
+        }
+    }
+    free(classes);
+}
+
 __attribute__((constructor))
 static void SSLoopbackEntryInit(void) {
     @autoreleasepool {
@@ -1127,6 +1149,7 @@ static void SSLoopbackEntryInit(void) {
         SSLELoadTranslator();
 #endif
         SSLEQueueSideStorePreload();
+        SSLEInstallClassicHook();
         Method m = class_getInstanceMethod(UIViewController.class, @selector(viewDidAppear:));
         orig_viewDidAppear = (void *)method_getImplementation(m);
         method_setImplementation(m, (IMP)hooked_viewDidAppear);
