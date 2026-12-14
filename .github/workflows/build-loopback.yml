@@ -18,13 +18,18 @@ jobs:
           set -euo pipefail
           SDK=$(xcrun --sdk iphoneos --show-sdk-path)
           mkdir -p dist
+          swiftc -target arm64-apple-ios15.0 -sdk "$SDK" -parse-as-library \
+            -emit-object -o dist/SSLETranslate.o \
+            SSLoopbackEntry/SSLETranslate.swift
           clang -arch arm64 -isysroot "$SDK" \
             -miphoneos-version-min=15.0 \
             -dynamiclib -fobjc-arc \
             -framework UIKit -framework Foundation -framework CoreGraphics \
+            -weak_framework Translation \
+            -L"$SDK/usr/lib/swift" -Wl,-rpath,/usr/lib/swift \
             -install_name @rpath/SSLoopbackEntry.dylib \
             -o dist/SSLoopbackEntry.dylib \
-            SSLoopbackEntry/SSLoopbackEntry.m
+            SSLoopbackEntry/SSLoopbackEntry.m dist/SSLETranslate.o
           file dist/SSLoopbackEntry.dylib
           shasum -a 256 dist/SSLoopbackEntry.dylib | tee dist/SSLoopbackEntry.dylib.sha256
 
