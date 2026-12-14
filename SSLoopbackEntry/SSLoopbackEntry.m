@@ -288,7 +288,7 @@ static BOOL sslePromptedAirplaneOff = NO;
 }
 
 - (void)autoTranslateIn:(UIView *)v depth:(int)depth {
-    if (depth > 60) return;
+    if (depth > 200) return;
     if ([v isKindOfClass:UILabel.class]) {
         UILabel *label = (UILabel *)v;
         NSString *text = label.text ?: label.attributedText.string;
