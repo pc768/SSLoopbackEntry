@@ -250,7 +250,19 @@ static BOOL sslePromptedAirplaneOff = NO;
 - (void)translateText:(NSString *)text completion:(void (^)(NSString *))completion {
     NSMutableArray<NSString *> *chunks = [NSMutableArray array];
     NSMutableString *cur = [NSMutableString string];
+    NSMutableArray<NSString *> *parts = [NSMutableArray array];
     for (NSString *part in [text componentsSeparatedByString:@". "]) {
+        NSString *rest = part;
+        while (rest.length > 350) {
+            NSRange cut = [rest rangeOfString:@" " options:NSBackwardsSearch
+                range:NSMakeRange(0, 350)];
+            NSUInteger at = cut.location == NSNotFound ? 350 : cut.location;
+            [parts addObject:[rest substringToIndex:at]];
+            rest = [rest substringFromIndex:at];
+        }
+        [parts addObject:rest];
+    }
+    for (NSString *part in parts) {
         if (cur.length + part.length > 350 && cur.length) {
             [chunks addObject:[cur copy]];
             [cur setString:@""];
@@ -278,7 +290,7 @@ static BOOL sslePromptedAirplaneOff = NO;
                         options:0 error:nil];
                     NSString *t = json[@"responseData"][@"translatedText"];
                     if ([t isKindOfClass:NSString.class] && t.length &&
-                        ![t containsString:@"MYMEMORY WARNING"]) translated = t;
+                        ![t containsString:@"MYMEMORY WARNING"] && ![t containsString:@"QUERY LENGTH LIMIT"]) translated = t;
                 }
                 results[idx] = translated;
                 if (--remaining == 0) completion([results componentsJoinedByString:@""]);
@@ -289,9 +301,11 @@ static BOOL sslePromptedAirplaneOff = NO;
 
 - (void)autoTranslateIn:(UIView *)v depth:(int)depth {
     if (depth > 200) return;
-    if ([v isKindOfClass:UILabel.class]) {
-        UILabel *label = (UILabel *)v;
-        NSString *text = label.text ?: label.attributedText.string;
+    BOOL isLabel = [v isKindOfClass:UILabel.class];
+    if (isLabel || v.accessibilityLabel.length > 25) {
+        UILabel *label = isLabel ? (UILabel *)v : nil;
+        NSString *text = isLabel ? (label.text ?: label.attributedText.string)
+                                 : v.accessibilityLabel;
         if (text.length > 15) {
             NSUInteger letters = 0, ascii = 0;
             for (NSUInteger i = 0; i < text.length; i++) {
@@ -309,7 +323,22 @@ static BOOL sslePromptedAirplaneOff = NO;
                 }
                 NSString *cached = ssleTranslationCache[text];
                 if (cached.length) {
-                    label.text = cached;
+                    if (label) {
+                        label.text = cached;
+                    } else {
+                        UILabel *overlay = [v viewWithTag:0x53534C46];
+                        if (!overlay) {
+                            overlay = [[UILabel alloc] initWithFrame:v.bounds];
+                            overlay.tag = 0x53534C46;
+                            overlay.numberOfLines = 0;
+                            overlay.font = [UIFont systemFontOfSize:16];
+                            overlay.backgroundColor = UIColor.whiteColor;
+                            overlay.autoresizingMask = UIViewAutoresizingFlexibleWidth | UIViewAutoresizingFlexibleHeight;
+                            [v addSubview:overlay];
+                        }
+                        overlay.frame = v.bounds;
+                        overlay.text = cached;
+                    }
                 } else if (![ssleTranslationPending containsObject:text]) {
                     [ssleTranslationPending addObject:text];
                     [self translateText:text completion:^(NSString *translated) {
