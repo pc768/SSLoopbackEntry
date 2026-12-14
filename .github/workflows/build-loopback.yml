@@ -18,18 +18,17 @@ jobs:
           set -euo pipefail
           SDK=$(xcrun --sdk iphoneos --show-sdk-path)
           mkdir -p dist
+          TOOLCHAIN=$(dirname $(dirname $(xcrun --find swiftc)))
+          clang -arch arm64 -isysroot "$SDK" -miphoneos-version-min=15.0 -fobjc-arc \
+            -c -o dist/SSLoopbackEntry.o SSLoopbackEntry/SSLoopbackEntry.m
           swiftc -target arm64-apple-ios15.0 -sdk "$SDK" -parse-as-library \
-            -emit-object -o dist/SSLETranslate.o \
-            SSLoopbackEntry/SSLETranslate.swift
-          clang -arch arm64 -isysroot "$SDK" \
-            -miphoneos-version-min=15.0 \
-            -dynamiclib -fobjc-arc \
-            -framework UIKit -framework Foundation -framework CoreGraphics \
-            -weak_framework Translation \
-            -L"$SDK/usr/lib/swift" -Wl,-rpath,/usr/lib/swift \
-            -install_name @rpath/SSLoopbackEntry.dylib \
-            -o dist/SSLoopbackEntry.dylib \
-            SSLoopbackEntry/SSLoopbackEntry.m dist/SSLETranslate.o
+            -emit-library -o dist/SSLoopbackEntry.dylib \
+            SSLoopbackEntry/SSLETranslate.swift dist/SSLoopbackEntry.o \
+            -Xlinker -framework -Xlinker UIKit \
+            -Xlinker -framework -Xlinker Foundation \
+            -Xlinker -framework -Xlinker CoreGraphics \
+            -Xlinker -weak_framework -Xlinker Translation \
+            -Xlinker -install_name -Xlinker @rpath/SSLoopbackEntry.dylib
           file dist/SSLoopbackEntry.dylib
           shasum -a 256 dist/SSLoopbackEntry.dylib | tee dist/SSLoopbackEntry.dylib.sha256
 
