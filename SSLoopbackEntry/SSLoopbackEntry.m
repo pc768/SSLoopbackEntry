@@ -695,7 +695,7 @@ static BOOL sslePromptedAirplaneOff = NO;
         BOOL sideStoreTabs = ([self viewTree:key containsMarker:@[@"修复问题"] depth:0] || [self viewTree:key containsMarker:@[@"Fixes"] depth:0]) &&
                              ([self viewTree:key containsMarker:@[@"我的应用"] depth:0] || [self viewTree:key containsMarker:@[@"My Apps"] depth:0]);
         BOOL onLiveContainer = [self viewTree:key containsMarker:@[@"免 JIT 模式", @"液态边框与网格设置", @"多 LiveContainer", @"搜索模块", @"默认数据文件夹", @"多任务模式", @"JIT-less", @"LCAppUpdater", @"源管理"] depth:0];
-        #ifdef SSLE_NO_LOOPBACK
+#ifdef SSLE_NO_LOOPBACK
         BOOL shouldShow = NO;
 #else
         BOOL shouldShow = (hits >= 2 && sideStoreTabs && !onLiveContainer);
@@ -1109,8 +1109,13 @@ static void SSLEQueueSideStorePreload(NSString *guestBundleID) {
         [[NSFileManager defaultManager] createDirectoryAtPath:guestData withIntermediateDirectories:YES attributes:nil error:nil];
         NSString *preloadPath = [guestData stringByAppendingPathComponent:@"preloadLibraries.txt"];
         NSString *existing = [NSString stringWithContentsOfFile:preloadPath encoding:NSUTF8StringEncoding error:nil] ?: @"";
-        for (NSString *line in [existing componentsSeparatedByString:@"\n"]) if ([line isEqualToString:selfPath]) return;
-        NSString *updated = existing.length ? [existing stringByAppendingFormat:@"%@%@\n", [existing hasSuffix:@"\n"] ? @"" : @"\n", selfPath] : [selfPath stringByAppendingString:@"\n"];
+        for (NSString *line in [existing componentsSeparatedByString:@"
+"]) if ([line isEqualToString:selfPath]) return;
+        NSString *updated = existing.length ? [existing stringByAppendingFormat:@"%@%@
+", [existing hasSuffix:@"
+"] ? @"" : @"
+", selfPath] : [selfPath stringByAppendingString:@"
+"];
         [updated writeToFile:preloadPath atomically:YES encoding:NSUTF8StringEncoding error:nil];
         NSLog(@"[SSLoopbackEntry] queued preload for %@", guestBundleID);
     }
