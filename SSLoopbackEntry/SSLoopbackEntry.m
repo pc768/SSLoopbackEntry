@@ -1016,11 +1016,9 @@ static NSTimeInterval ssleLastProbe = 0;
     [g setTranslation:CGPointZero inView:v.superview];
 }
 
+static __weak UIAlertController *sslePanelRef = nil;
 - (void)buttonTapped:(id)sender {
-    static BOOL sslePanelOpen = NO;
-    if (sslePanelOpen) return;
-    sslePanelOpen = YES;
-    dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(1 * NSEC_PER_SEC)), dispatch_get_main_queue(), ^{ sslePanelOpen = NO; });
+    if (sslePanelRef) { [sslePanelRef dismissViewControllerAnimated:YES completion:nil]; sslePanelRef = nil; return; }
     UIViewController *top = nil;
     if ([sender isKindOfClass:UIView.class]) {
         top = ((UIView *)sender).window.rootViewController;
@@ -1076,6 +1074,7 @@ static NSTimeInterval ssleLastProbe = 0;
     alert.popoverPresentationController.sourceView = presenter.view;
     alert.popoverPresentationController.sourceRect =
         CGRectMake(CGRectGetMidX(presenter.view.bounds), 60, 1, 1);
+    sslePanelRef = alert;
     [presenter presentViewController:alert animated:YES completion:nil];
 }
 
@@ -1106,6 +1105,7 @@ static NSTimeInterval ssleLastProbe = 0;
     [alert addAction:[UIAlertAction actionWithTitle:@"取消"
                                               style:UIAlertActionStyleCancel
                                             handler:nil]];
+    sslePanelRef = alert;
     [presenter presentViewController:alert animated:YES completion:nil];
 }
 
@@ -1117,6 +1117,7 @@ static NSTimeInterval ssleLastProbe = 0;
     [alert addAction:[UIAlertAction actionWithTitle:@"知道了"
                                               style:UIAlertActionStyleDefault
                                             handler:nil]];
+    sslePanelRef = alert;
     [presenter presentViewController:alert animated:YES completion:nil];
 }
 @end
@@ -1210,8 +1211,13 @@ static void SSLEQueueSideStorePreload(NSString *guestBundleID) {
         [[NSFileManager defaultManager] createDirectoryAtPath:guestData withIntermediateDirectories:YES attributes:nil error:nil];
         NSString *preloadPath = [guestData stringByAppendingPathComponent:@"preloadLibraries.txt"];
         NSString *existing = [NSString stringWithContentsOfFile:preloadPath encoding:NSUTF8StringEncoding error:nil] ?: @"";
-        for (NSString *line in [existing componentsSeparatedByString:@"\n"]) if ([line isEqualToString:selfPath]) return;
-        NSString *updated = existing.length ? [existing stringByAppendingFormat:@"%@%@\n", [existing hasSuffix:@"\n"] ? @"" : @"\n", selfPath] : [selfPath stringByAppendingString:@"\n"];
+        for (NSString *line in [existing componentsSeparatedByString:@"
+"]) if ([line isEqualToString:selfPath]) return;
+        NSString *updated = existing.length ? [existing stringByAppendingFormat:@"%@%@
+", [existing hasSuffix:@"
+"] ? @"" : @"
+", selfPath] : [selfPath stringByAppendingString:@"
+"];
         [updated writeToFile:preloadPath atomically:YES encoding:NSUTF8StringEncoding error:nil];
         NSLog(@"[SSLoopbackEntry] queued preload for %@", guestBundleID);
     }
