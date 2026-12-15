@@ -24,6 +24,9 @@
 #import <unistd.h>
 #import <errno.h>
 #import <string.h>
+#import <mach-o/dyld.h>
+#import <mach-o/loader.h>
+#import <mach/mach.h>
 #import <stdlib.h>
 
 // Split variants load together into one process. Give each variant its
@@ -1000,11 +1003,12 @@ static void SSLEInstallFixedTextHooks(void) {
 // SwiftUI Text(LocalizedStringKey) resolves through CFBundle, not
 // NSBundle/UILabel. Interpose CFBundleCopyLocalizedString (the same
 // bridge the 汉化 module uses) so fixed sheet strings translate.
+static CFStringRef (*ssleOrigCF)(CFBundleRef, CFStringRef, CFStringRef, CFStringRef);
 static CFStringRef SSLECFBundleCopyLocalizedString(CFBundleRef bundle, CFStringRef key, CFStringRef value, CFStringRef table) {
     @autoreleasepool {
         NSString *fixed = [[SSLoopbackEntryHandler shared] fixedTranslationFor:(__bridge NSString *)key];
         if (fixed) return (__bridge_retained CFStringRef)fixed;
-        CFStringRef r = CFBundleCopyLocalizedString(bundle, key, value, table);
+        CFStringRef r = ssleOrigCF ? ssleOrigCF(bundle, key, value, table) : CFBundleCopyLocalizedString(bundle, key, value, table);
         fixed = [[SSLoopbackEntryHandler shared] fixedTranslationFor:(__bridge NSString *)r];
         if (fixed) { if (r) CFRelease(r); return (__bridge_retained CFStringRef)fixed; }
         return r;
@@ -1014,6 +1018,39 @@ __attribute__((used, section("__DATA,__interpose")))
 static struct { void *replacement; void *original; } ssle_interpose_cf[] = {
     { (void *)SSLECFBundleCopyLocalizedString, (void *)CFBundleCopyLocalizedString }
 };
+#endif
+
+
+#ifndef SSLE_NO_TRANSLATE
+static void SSLERebindCFBundle(void) {
+    void *orig = (void *)CFBundleCopyLocalizedString; ssleOrigCF = (void *)orig;
+    void *repl = (void *)SSLECFBundleCopyLocalizedString;
+    for (uint32_t i = 0; i < _dyld_image_count(); i++) {
+        const struct mach_header_64 *mh = (const void *)_dyld_get_image_header(i);
+        if (!mh || mh->magic != MH_MAGIC_64) continue;
+        const uint8_t *ptr = (const uint8_t *)(mh + 1);
+        for (uint32_t c = 0; c < mh->ncmds; c++) {
+            const struct load_command *lc = (const void *)ptr;
+            if (lc->cmd == LC_SEGMENT_64) {
+                const struct segment_command_64 *seg = (const void *)ptr;
+                const struct section_64 *sec = (const void *)(seg + 1);
+                for (uint32_t j = 0; j < seg->nsects; j++, sec++) {
+                    if (strcmp(sec->sectname, "__la_symbol_ptr") && strcmp(sec->sectname, "__got")) continue;
+                    intptr_t slide = _dyld_get_image_vmaddr_slide(i);
+                    void **slots = (void **)(sec->addr + slide);
+                    for (uint64_t k = 0; k < sec->size / sizeof(void *); k++) {
+                        if (slots[k] != orig) continue;
+                        vm_address_t page = (vm_address_t)&slots[k] & ~0x3fffULL;
+                        vm_protect(mach_task_self(), page, 0x4000, false, VM_PROT_READ | VM_PROT_WRITE | VM_PROT_COPY);
+                        slots[k] = repl;
+                        vm_protect(mach_task_self(), page, 0x4000, false, VM_PROT_READ);
+                    }
+                }
+            }
+            ptr += lc->cmdsize;
+        }
+    }
+}
 #endif
 
 // --- Diagnostic item 1: show loopback status instead of LocalDevVPN ---
@@ -1380,7 +1417,7 @@ static void SSLoopbackEntryInit(void) {
             method_setImplementation(m, (IMP)hooked_viewDidAppear);
 #ifndef SSLE_NO_TRANSLATE
             [NSURLProtocol registerClass:SSLEGuideProtocol.class];
-            SSLEInstallFixedTextHooks();
+            SSLEInstallFixedTextHooks(); SSLERebindCFBundle();
 #endif
             NSLog(@"[SSLoopbackEntry] loaded, useLocalVPN=%d", SSLEUseLocalVPN());
         }
