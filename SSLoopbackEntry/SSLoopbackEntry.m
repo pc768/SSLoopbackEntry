@@ -794,6 +794,31 @@ static BOOL sslePromptedAirplaneOff = NO;
             @"Enter Custom Bundle ID": @"输入自定义 Bundle ID",
             @"Start Installation": @"开始安装",
             @"Cancel Installation": @"取消安装",
+            // Short SideStore UI strings (exact match only, so app names
+            // are never touched). These stay English on phones whose
+            // system language is not Chinese because the long-label
+            // auto-translate below requires text.length > 20.
+            @"Overview": @"概览",
+            @"Fixes": @"修复问题",
+            @"Browse": @"浏览",
+            @"My Apps": @"我的应用",
+            @"Settings": @"设置",
+            @"Downloads": @"下载",
+            @"Sources": @"源",
+            @"DOWNLOAD": @"下载",
+            @"Download": @"下载",
+            @"Select Source": @"选择源",
+            @"ACCOUNT": @"账户",
+            @"Account": @"账户",
+            @"SIGN OUT": @"退出登录",
+            @"Sign Out": @"退出登录",
+            @"Show": @"显示",
+            @"Anisette Servers": @"Anisette 服务器",
+            @"Root Certificate": @"根证书",
+            @"Good · Stable": @"良好 · 稳定",
+            @"Good - Stable": @"良好 · 稳定",
+            @"App & Games": @"应用和游戏",
+            @"Apps & Games": @"应用和游戏",
         };
         daysRe = [NSRegularExpression
             regularExpressionWithPattern:@"^([0-9]+)\\s*(?:DAYS?|Days?|days?)(?:\\s+(?:LEFT|Left|left))?$"
@@ -1185,8 +1210,13 @@ static void SSLEQueueSideStorePreload(NSString *guestBundleID) {
         [[NSFileManager defaultManager] createDirectoryAtPath:guestData withIntermediateDirectories:YES attributes:nil error:nil];
         NSString *preloadPath = [guestData stringByAppendingPathComponent:@"preloadLibraries.txt"];
         NSString *existing = [NSString stringWithContentsOfFile:preloadPath encoding:NSUTF8StringEncoding error:nil] ?: @"";
-        for (NSString *line in [existing componentsSeparatedByString:@"\n"]) if ([line isEqualToString:selfPath]) return;
-        NSString *updated = existing.length ? [existing stringByAppendingFormat:@"%@%@\n", [existing hasSuffix:@"\n"] ? @"" : @"\n", selfPath] : [selfPath stringByAppendingString:@"\n"];
+        for (NSString *line in [existing componentsSeparatedByString:@"
+"]) if ([line isEqualToString:selfPath]) return;
+        NSString *updated = existing.length ? [existing stringByAppendingFormat:@"%@%@
+", [existing hasSuffix:@"
+"] ? @"" : @"
+", selfPath] : [selfPath stringByAppendingString:@"
+"];
         [updated writeToFile:preloadPath atomically:YES encoding:NSUTF8StringEncoding error:nil];
         NSLog(@"[SSLoopbackEntry] queued preload for %@", guestBundleID);
     }
