@@ -795,6 +795,7 @@ static void SSLEPatchSheetStrings(void);
         @"No installed apps are available to overwrite.": @"没有可覆盖的应用。",
         @"Enter Custom Bundle ID": @"输入自定义 ID",
         @"Cancel Installation": @"取消安装",
+        @"TAP HERE TO RUN DIAGNOSTICS": @"点击此处运行诊断",
         @"Start Installation": @"开始安装",
     };
     NSMutableArray *stack = [NSMutableArray arrayWithObject:win];
@@ -814,7 +815,7 @@ static void SSLEPatchSheetStrings(void);
             o.font = [UIFont boldSystemFontOfSize:MIN(17, frame.size.height * 0.7)];
             o.adjustsFontSizeToFitWidth = YES; o.minimumScaleFactor = 0.5;
             o.userInteractionEnabled = NO; o.layer.zPosition = 9998;
-            if ([label hasPrefix:@"Install:"] || [label hasPrefix:@"Automatically"]) {
+            if ([label hasPrefix:@"TAP HERE"] || [label hasPrefix:@"Install:"] || [label hasPrefix:@"Automatically"]) {
                 o.backgroundColor = [UIColor colorWithRed:0.29 green:0.42 blue:0.97 alpha:1];
                 o.textColor = UIColor.whiteColor;
             } else if ([label containsString:@"Installation"]) {
@@ -864,6 +865,7 @@ static void SSLEPatchSheetStrings(void);
             @"Enter Custom Bundle ID": @"输入自定义 Bundle ID",
             @"Start Installation": @"开始安装",
             @"Cancel Installation": @"取消安装",
+        @"TAP HERE TO RUN DIAGNOSTICS": @"点击此处运行诊断",
             // Short SideStore UI strings (exact match only, so app names
             // are never touched). These stay English on phones whose
             // system language is not Chinese because the long-label
