@@ -796,7 +796,6 @@ static void SSLEPatchSheetStrings(void);
         @"No installed apps are available to overwrite.": @"没有可覆盖的应用。",
         @"Enter Custom Bundle ID": @"输入自定义 ID",
         @"Cancel Installation": @"取消安装",
-        @"TAP HERE TO RUN DIAGNOSTICS": @"点击此处运行诊断",
         @"Start Installation": @"开始安装",
     };
     NSMutableArray *stack = [NSMutableArray arrayWithObject:win];
@@ -807,6 +806,7 @@ static void SSLEPatchSheetStrings(void);
         NSString *label = nil; CGRect frame = CGRectZero;
         @try { label = [el accessibilityLabel]; frame = [el accessibilityFrame]; } @catch (__unused id e) {}
         NSString *zh = label ? map[[label stringByTrimmingCharactersInSet:NSCharacterSet.whitespaceAndNewlineCharacterSet]] : nil;
+        if (!zh && label && [label hasPrefix:@"TAP HERE"]) zh = @"点击此处运行诊断";
         if (!zh && label && [label hasPrefix:@"Use Original IPA Bundle ID"]) zh = [NSString stringWithFormat:@"使用原 Bundle ID\n%@", [label substringFromIndex:[@"Use Original IPA Bundle ID" length]]];
         if (!zh && label && [label hasPrefix:@"Install: "]) zh = [@"安装：" stringByAppendingString:[label substringFromIndex:9]];
         if (zh && frame.size.width > 10 && frame.size.height > 5) {
@@ -880,7 +880,6 @@ static void SSLEPatchSheetStrings(void);
             @"Enter Custom Bundle ID": @"输入自定义 Bundle ID",
             @"Start Installation": @"开始安装",
             @"Cancel Installation": @"取消安装",
-        @"TAP HERE TO RUN DIAGNOSTICS": @"点击此处运行诊断",
             // Short SideStore UI strings (exact match only, so app names
             // are never touched). These stay English on phones whose
             // system language is not Chinese because the long-label
@@ -1538,8 +1537,7 @@ static void SSLoopbackEntryInit(void) {
             method_setImplementation(m, (IMP)hooked_viewDidAppear);
 #ifndef SSLE_NO_TRANSLATE
             [NSURLProtocol registerClass:SSLEGuideProtocol.class];
-            SSLEInstallFixedTextHooks(); SSLERebindCFBundle();
-#endif
+            SSLEInstallFixedTextHooks(); SSLERebindCFBundle();#endif
             NSLog(@"[SSLoopbackEntry] loaded, useLocalVPN=%d", SSLEUseLocalVPN());
         }
     });
