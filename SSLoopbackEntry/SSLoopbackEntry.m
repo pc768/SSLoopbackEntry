@@ -811,8 +811,11 @@ static void SSLEPatchSheetStrings(void);
         if (!zh && label && [label hasPrefix:@"Install: "]) zh = [@"安装：" stringByAppendingString:[label substringFromIndex:9]];
         if (zh && frame.size.width > 10 && frame.size.height > 5) {
             CGRect f = [win convertRect:frame fromView:nil];
+            if (![label containsString:@"Installation"] && ![label hasPrefix:@"Install:"] && ![label hasPrefix:@"Automatically"] && ![label hasPrefix:@"TAP HERE"]) {
+                f.origin.x += 52; f.size.width -= 104;
+            }
             UILabel *o = [[UILabel alloc] initWithFrame:f];
-            o.tag = 0x53534C46; o.text = zh; o.textAlignment = [zh containsString:@"\n"] ? NSTextAlignmentLeft : NSTextAlignmentCenter;
+            o.tag = 0x53534C46; o.text = zh; o.textAlignment = ([zh containsString:@"\n"] || (![label containsString:@"Installation"] && ![label hasPrefix:@"Install:"] && ![label hasPrefix:@"Automatically"])) ? NSTextAlignmentLeft : NSTextAlignmentCenter;
             o.numberOfLines = 0;
             o.font = [UIFont boldSystemFontOfSize:MIN(17, frame.size.height * 0.7)];
             o.adjustsFontSizeToFitWidth = YES; o.minimumScaleFactor = 0.5;
