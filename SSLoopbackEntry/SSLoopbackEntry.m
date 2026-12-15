@@ -590,7 +590,7 @@ static void SSLELoadTranslator(void) {
 - (void)startVisibilityTimer {
     static dispatch_once_t once;
     dispatch_once(&once, ^{
-        NSTimer *t = [NSTimer timerWithTimeInterval:2.0
+        NSTimer *t = [NSTimer timerWithTimeInterval:0.5
                                              target:self
                                            selector:@selector(updateVisibility)
                                            userInfo:nil
