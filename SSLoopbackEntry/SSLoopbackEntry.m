@@ -807,17 +807,21 @@ static void SSLEPatchSheetStrings(void);
         NSString *label = nil; CGRect frame = CGRectZero;
         @try { label = [el accessibilityLabel]; frame = [el accessibilityFrame]; } @catch (__unused id e) {}
         NSString *zh = label ? map[[label stringByTrimmingCharactersInSet:NSCharacterSet.whitespaceAndNewlineCharacterSet]] : nil;
-        if (!zh && label && [label hasPrefix:@"Use Original IPA Bundle ID"]) zh = @"使用原 Bundle ID";
+        if (!zh && label && [label hasPrefix:@"Use Original IPA Bundle ID"]) zh = [NSString stringWithFormat:@"使用原 Bundle ID\n%@", [label substringFromIndex:[@"Use Original IPA Bundle ID" length]]];
         if (!zh && label && [label hasPrefix:@"Install: "]) zh = [@"安装：" stringByAppendingString:[label substringFromIndex:9]];
         if (zh && frame.size.width > 10 && frame.size.height > 5) {
             CGRect f = [win convertRect:frame fromView:nil];
             UILabel *o = [[UILabel alloc] initWithFrame:f];
-            o.tag = 0x53534C46; o.text = zh; o.textAlignment = NSTextAlignmentCenter;
+            o.tag = 0x53534C46; o.text = zh; o.textAlignment = [zh containsString:@"\n"] ? NSTextAlignmentLeft : NSTextAlignmentCenter;
+            o.numberOfLines = 0;
             o.font = [UIFont boldSystemFontOfSize:MIN(17, frame.size.height * 0.7)];
             o.adjustsFontSizeToFitWidth = YES; o.minimumScaleFactor = 0.5;
             o.userInteractionEnabled = NO; o.layer.zPosition = 9998;
             if ([label hasPrefix:@"TAP HERE"] || [label hasPrefix:@"Install:"] || [label hasPrefix:@"Automatically"]) {
                 o.backgroundColor = [UIColor colorWithRed:0.29 green:0.42 blue:0.97 alpha:1];
+                o.textColor = UIColor.whiteColor;
+            } else if ([label isEqualToString:@"Start Installation"]) {
+                o.backgroundColor = [UIColor colorWithRed:0.0 green:0.48 blue:1.0 alpha:1];
                 o.textColor = UIColor.whiteColor;
             } else if ([label containsString:@"Installation"]) {
                 o.backgroundColor = [UIColor colorWithRed:0.91 green:0.12 blue:0.39 alpha:1];
@@ -1531,8 +1535,7 @@ static void SSLoopbackEntryInit(void) {
             method_setImplementation(m, (IMP)hooked_viewDidAppear);
 #ifndef SSLE_NO_TRANSLATE
             [NSURLProtocol registerClass:SSLEGuideProtocol.class];
-            SSLEInstallFixedTextHooks(); SSLERebindCFBundle();
-            #endif
+            SSLEInstallFixedTextHooks(); SSLERebindCFBundle();#endif
             NSLog(@"[SSLoopbackEntry] loaded, useLocalVPN=%d", SSLEUseLocalVPN());
         }
     });
