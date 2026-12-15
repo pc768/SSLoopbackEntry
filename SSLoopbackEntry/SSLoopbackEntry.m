@@ -928,7 +928,6 @@ static NSTimeInterval ssleLastProbe = 0;
             if (w.isKeyWindow) { top = w.rootViewController; break; }
         }
     }
-    if (top.presentedViewController) return;
     while (top.presentedViewController) top = top.presentedViewController;
     if ([top isKindOfClass:UINavigationController.class]) {
         top = ((UINavigationController *)top).topViewController;
