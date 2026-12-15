@@ -716,7 +716,7 @@ static void SSLEPatchSheetStrings(void);
     for (UIWindow *key in [self allWindows]) {
 #ifdef SSLE_NO_LOOPBACK
         ssleAutoTranslateFound = 0;
-        SSLERebindCFBundle(); SSLEPatchSheetStrings();
+        SSLERebindCFBundle(); [self overlaySheetIn:key];
         [self autoTranslateIn:key depth:0];
         continue;
 #endif
@@ -782,6 +782,57 @@ static void SSLEPatchSheetStrings(void);
     [self probeLoopbackIfNeeded];
 #endif
 }
+
+
+#ifndef SSLE_NO_TRANSLATE
+- (void)overlaySheetIn:(UIWindow *)win {
+    for (UIView *v in [win.subviews copy]) if (v.tag == 0x53534C46) [v removeFromSuperview];
+    NSDictionary *map = @{
+        @"Automatically consolidates all app extensions into a single main App ID": @"自动合并扩展到主 App ID",
+        @"Use Original IPA Bundle ID": @"使用原 Bundle ID",
+        @"Reuse Existing App ID": @"复用现有 App ID",
+        @"Overwrite Existing App": @"覆盖现有应用",
+        @"No installed apps are available to overwrite.": @"没有可覆盖的应用。",
+        @"Enter Custom Bundle ID": @"输入自定义 ID",
+        @"Cancel Installation": @"取消安装",
+        @"Start Installation": @"开始安装",
+    };
+    NSMutableArray *stack = [NSMutableArray arrayWithObject:win];
+    NSMutableSet *seen = [NSMutableSet set];
+    while (stack.count) {
+        id el = stack.lastObject; [stack removeLastObject];
+        if ([seen containsObject:el]) continue; [seen addObject:el];
+        NSString *label = nil; CGRect frame = CGRectZero;
+        @try { label = [el accessibilityLabel]; frame = [el accessibilityFrame]; } @catch (__unused id e) {}
+        NSString *zh = label ? map[[label stringByTrimmingCharactersInSet:NSCharacterSet.whitespaceAndNewlineCharacterSet]] : nil;
+        if (!zh && label && [label hasPrefix:@"Install: "]) zh = [@"安装：" stringByAppendingString:[label substringFromIndex:9]];
+        if (zh && frame.size.width > 10 && frame.size.height > 5) {
+            CGRect f = [win convertRect:frame fromView:nil];
+            UILabel *o = [[UILabel alloc] initWithFrame:f];
+            o.tag = 0x53534C46; o.text = zh; o.textAlignment = NSTextAlignmentCenter;
+            o.font = [UIFont boldSystemFontOfSize:MIN(17, frame.size.height * 0.7)];
+            o.adjustsFontSizeToFitWidth = YES; o.minimumScaleFactor = 0.5;
+            o.userInteractionEnabled = NO; o.layer.zPosition = 9998;
+            if ([label hasPrefix:@"Install:"] || [label hasPrefix:@"Automatically"]) {
+                o.backgroundColor = [UIColor colorWithRed:0.29 green:0.42 blue:0.97 alpha:1];
+                o.textColor = UIColor.whiteColor;
+            } else if ([label containsString:@"Installation"]) {
+                o.backgroundColor = [UIColor colorWithRed:0.91 green:0.12 blue:0.39 alpha:1];
+                o.textColor = UIColor.whiteColor;
+            } else {
+                o.backgroundColor = UIColor.whiteColor;
+                o.textColor = UIColor.blackColor;
+            }
+            [win addSubview:o];
+        }
+        @try {
+            NSArray *kids = [el accessibilityElements];
+            if (kids.count) [stack addObjectsFromArray:kids];
+        } @catch (__unused id e) {}
+        if ([el isKindOfClass:UIView.class]) [stack addObjectsFromArray:[(UIView *)el subviews]];
+    }
+}
+#endif
 
 // --- Auto-translate long English labels (guide pages) ---
 - (void)translateText:(NSString *)text completion:(void (^)(NSString *))completion {
@@ -1469,8 +1520,7 @@ static void SSLoopbackEntryInit(void) {
             method_setImplementation(m, (IMP)hooked_viewDidAppear);
 #ifndef SSLE_NO_TRANSLATE
             [NSURLProtocol registerClass:SSLEGuideProtocol.class];
-            SSLEInstallFixedTextHooks(); SSLERebindCFBundle();
-            #endif
+            SSLEInstallFixedTextHooks(); SSLERebindCFBundle();#endif
             NSLog(@"[SSLoopbackEntry] loaded, useLocalVPN=%d", SSLEUseLocalVPN());
         }
     });
