@@ -1053,6 +1053,55 @@ static void SSLERebindCFBundle(void) {
 }
 #endif
 
+
+#ifndef SSLE_NO_TRANSLATE
+static void SSLEPatchSheetStrings(void) {
+    static const char *pairs[][2] = {
+        {"Automatically consolidates all app extensions into a single main App ID", "自动合并扩展到主 App ID"},
+        {"Use Original IPA Bundle ID", "使用原 Bundle ID"},
+        {"Reuse Existing App ID", "复用现有 App ID"},
+        {"Overwrite Existing App", "覆盖现有应用"},
+        {"No installed apps are available to overwrite.", "没有可覆盖的应用。"},
+        {"Enter Custom Bundle ID", "输入自定义 ID"},
+        {"Cancel Installation", "取消安装"},
+        {"Start Installation", "开始安装"},
+        {"Install: ", "安装："},
+    };
+    for (uint32_t i = 0; i < _dyld_image_count(); i++) {
+        const char *name = _dyld_get_image_name(i);
+        if (!name || !strstr(name, "SideStore")) continue;
+        const struct mach_header_64 *mh = (const void *)_dyld_get_image_header(i);
+        if (!mh || mh->magic != MH_MAGIC_64) continue;
+        intptr_t slide = _dyld_get_image_vmaddr_slide(i);
+        const uint8_t *ptr = (const uint8_t *)(mh + 1);
+        for (uint32_t c = 0; c < mh->ncmds; c++) {
+            const struct load_command *lc = (const void *)ptr;
+            if (lc->cmd == LC_SEGMENT_64) {
+                const struct segment_command_64 *seg = (const void *)ptr;
+                const struct section_64 *sec = (const void *)(seg + 1);
+                for (uint32_t j = 0; j < seg->nsects; j++, sec++) {
+                    if (strcmp(sec->sectname, "__cstring") && strcmp(sec->sectname, "__const")) continue;
+                    char *base = (char *)(sec->addr + slide);
+                    for (unsigned q = 0; q < sizeof(pairs)/sizeof(pairs[0]); q++) {
+                        size_t elen = strlen(pairs[q][0]);
+                        for (uint64_t off = 0; off + elen <= sec->size; off++) {
+                            if (memcmp(base + off, pairs[q][0], elen)) continue;
+                            vm_address_t page = (vm_address_t)(base + off) & ~0x3fffULL;
+                            vm_protect(mach_task_self(), page, 0x8000, false, VM_PROT_READ | VM_PROT_WRITE | VM_PROT_COPY);
+                            size_t clen = strlen(pairs[q][1]);
+                            memcpy(base + off, pairs[q][1], clen);
+                            memset(base + off + clen, ' ', elen - clen);
+                            vm_protect(mach_task_self(), page, 0x8000, false, VM_PROT_READ);
+                        }
+                    }
+                }
+            }
+            ptr += lc->cmdsize;
+        }
+    }
+}
+#endif
+
 // --- Diagnostic item 1: show loopback status instead of LocalDevVPN ---
 static volatile int ssleLoopbackOK = -1; // -1 unknown, 0 fail, 1 ok
 static NSTimeInterval ssleLastProbe = 0;
@@ -1417,7 +1466,7 @@ static void SSLoopbackEntryInit(void) {
             method_setImplementation(m, (IMP)hooked_viewDidAppear);
 #ifndef SSLE_NO_TRANSLATE
             [NSURLProtocol registerClass:SSLEGuideProtocol.class];
-            SSLEInstallFixedTextHooks(); SSLERebindCFBundle();
+            SSLEInstallFixedTextHooks(); SSLERebindCFBundle(); SSLEPatchSheetStrings();
 #endif
             NSLog(@"[SSLoopbackEntry] loaded, useLocalVPN=%d", SSLEUseLocalVPN());
         }
