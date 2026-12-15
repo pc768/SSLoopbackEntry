@@ -26,6 +26,18 @@
 #import <string.h>
 #import <stdlib.h>
 
+// Split variants load together into one process. Give each variant its
+// own handler/protocol class names, otherwise the ObjC runtime keeps
+// only one SSLoopbackEntryHandler implementation and the translation
+// and loopback variants fight over the same updateVisibility.
+#if defined(SSLE_NO_LOOPBACK)
+#define SSLoopbackEntryHandler SSLETranslateOnlyHandler
+#define SSLEGuideProtocol SSLETranslateOnlyGuideProtocol
+#elif defined(SSLE_NO_TRANSLATE)
+#define SSLoopbackEntryHandler SSLELoopbackOnlyHandler
+#define SSLEGuideProtocol SSLELoopbackOnlyGuideProtocol
+#endif
+
 static NSString *const kUseLocalVPNKey = @"useLocalVPN";
 static NSString *const kRemoteServerIpKey = @"RemoteServerIp";
 static NSString *const kTunnelOverridePeerIpKey = @"TunnelOverridePeerIp";
@@ -688,22 +700,22 @@ static BOOL sslePromptedAirplaneOff = NO;
                     @"Clear Data Cache", @"Customize & manage your sideloading"];
     });
     for (UIWindow *key in [self allWindows]) {
+#ifdef SSLE_NO_LOOPBACK
+        ssleAutoTranslateFound = 0;
+        [self autoTranslateIn:key depth:0];
+        continue;
+#endif
         UIView *btn = [key viewWithTag:0x53534C45];
         int hits = 0;
         for (NSString *m in markers) {
-            if ([self viewTree:key containsMarker:@[m] depth:0]) hits++;
+            if ([self viewTree:key containsMarker:@[m] depth:0]) { hits++; break; }
         }
-        BOOL sideStoreTabs = ([self viewTree:key containsMarker:@[@"修复问题"] depth:0] || [self viewTree:key containsMarker:@[@"Fixes"] depth:0]) &&
-                             ([self viewTree:key containsMarker:@[@"我的应用"] depth:0] || [self viewTree:key containsMarker:@[@"My Apps"] depth:0]);
-        BOOL onLiveContainer = [self viewTree:key containsMarker:@[@"免 JIT 模式", @"液态边框与网格设置", @"多 LiveContainer", @"搜索模块", @"默认数据文件夹", @"多任务模式", @"JIT-less", @"LCAppUpdater", @"源管理"] depth:0];
-#ifdef SSLE_NO_LOOPBACK
-        BOOL shouldShow = NO;
-        if (btn) return;
-#else
         BOOL shouldShow = (hits >= 1);
-#endif
+        // Debounce hiding: a transient marker miss (scrolling, relayout
+        // while translating) must not remove and recreate the button.
         static int ssleHideCount = 0;
         if (shouldShow) ssleHideCount = 0; else ssleHideCount++;
+        if (!shouldShow && btn && ssleHideCount <= 3) shouldShow = YES;
         if (!shouldShow) {
             NSMutableArray<UIView *> *stack = [NSMutableArray arrayWithObject:key];
             while (stack.count) {
@@ -736,10 +748,10 @@ static BOOL sslePromptedAirplaneOff = NO;
                 [key addSubview:b];
                 btn = b;
             }
-            btn.hidden = NO;
-            [(UIButton *)btn setTitle:@"回环" forState:UIControlStateNormal];
-            btn.backgroundColor = [UIColor colorWithRed:0.35 green:0.35 blue:0.95 alpha:0.92];
-            [key bringSubviewToFront:btn];
+            if (btn.hidden) btn.hidden = NO;
+            if (![[(UIButton *)btn currentTitle] isEqualToString:@"回环"])
+                [(UIButton *)btn setTitle:@"回环" forState:UIControlStateNormal];
+            if (key.subviews.lastObject != btn) [key bringSubviewToFront:btn];
         }
         ssleBadgeFixed = NO;
         ssleIconFixed = NO;
@@ -785,7 +797,8 @@ static BOOL sslePromptedAirplaneOff = NO;
                 NSString *cached = ssleTranslationCache[text];
                 if ([cached containsString:@"QUERY LENGTH"] || [cached containsString:@"超过查询长度"]) { [ssleTranslationCache removeObjectForKey:text]; cached = nil; }
                 if (cached.length) {
-                    if (label) label.text = cached; else tv.text = cached;
+                    if (label) { if (![label.text isEqualToString:cached]) label.text = cached; }
+                    else if (![tv.text isEqualToString:cached]) tv.text = cached;
                 } else if (![ssleTranslationPending containsObject:text]) {
                     [ssleTranslationPending addObject:text];
                     [self translateText:text completion:^(NSString *translated) {
@@ -921,6 +934,10 @@ static NSTimeInterval ssleLastProbe = 0;
 }
 
 - (void)buttonTapped:(id)sender {
+    static BOOL sslePanelOpen = NO;
+    if (sslePanelOpen) return;
+    sslePanelOpen = YES;
+    dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(2 * NSEC_PER_SEC)), dispatch_get_main_queue(), ^{ sslePanelOpen = NO; });
     UIViewController *top = nil;
     if ([sender isKindOfClass:UIView.class]) {
         top = ((UIView *)sender).window.rootViewController;
@@ -1110,8 +1127,13 @@ static void SSLEQueueSideStorePreload(NSString *guestBundleID) {
         [[NSFileManager defaultManager] createDirectoryAtPath:guestData withIntermediateDirectories:YES attributes:nil error:nil];
         NSString *preloadPath = [guestData stringByAppendingPathComponent:@"preloadLibraries.txt"];
         NSString *existing = [NSString stringWithContentsOfFile:preloadPath encoding:NSUTF8StringEncoding error:nil] ?: @"";
-        for (NSString *line in [existing componentsSeparatedByString:@"\n"]) if ([line isEqualToString:selfPath]) return;
-        NSString *updated = existing.length ? [existing stringByAppendingFormat:@"%@%@\n", [existing hasSuffix:@"\n"] ? @"" : @"\n", selfPath] : [selfPath stringByAppendingString:@"\n"];
+        for (NSString *line in [existing componentsSeparatedByString:@"
+"]) if ([line isEqualToString:selfPath]) return;
+        NSString *updated = existing.length ? [existing stringByAppendingFormat:@"%@%@
+", [existing hasSuffix:@"
+"] ? @"" : @"
+", selfPath] : [selfPath stringByAppendingString:@"
+"];
         [updated writeToFile:preloadPath atomically:YES encoding:NSUTF8StringEncoding error:nil];
         NSLog(@"[SSLoopbackEntry] queued preload for %@", guestBundleID);
     }
