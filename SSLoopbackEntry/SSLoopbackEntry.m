@@ -765,7 +765,7 @@ static BOOL sslePromptedAirplaneOff = NO;
         UILabel *label = [v isKindOfClass:UILabel.class] ? (UILabel *)v : nil;
         UITextView *tv = [v isKindOfClass:UITextView.class] ? (UITextView *)v : nil;
         NSString *text = label ? (label.text ?: label.attributedText.string) : tv.text;
-        if (text.length > 3) {
+        if (text.length > 3 && ![text isEqualToString:@"LiveContainer"]) {
             NSUInteger letters = 0, ascii = 0;
             for (NSUInteger i = 0; i < text.length; i++) {
                 unichar c = [text characterAtIndex:i];
@@ -1108,8 +1108,13 @@ static void SSLEQueueSideStorePreload(NSString *guestBundleID) {
         [[NSFileManager defaultManager] createDirectoryAtPath:guestData withIntermediateDirectories:YES attributes:nil error:nil];
         NSString *preloadPath = [guestData stringByAppendingPathComponent:@"preloadLibraries.txt"];
         NSString *existing = [NSString stringWithContentsOfFile:preloadPath encoding:NSUTF8StringEncoding error:nil] ?: @"";
-        for (NSString *line in [existing componentsSeparatedByString:@"\n"]) if ([line isEqualToString:selfPath]) return;
-        NSString *updated = existing.length ? [existing stringByAppendingFormat:@"%@%@\n", [existing hasSuffix:@"\n"] ? @"" : @"\n", selfPath] : [selfPath stringByAppendingString:@"\n"];
+        for (NSString *line in [existing componentsSeparatedByString:@"
+"]) if ([line isEqualToString:selfPath]) return;
+        NSString *updated = existing.length ? [existing stringByAppendingFormat:@"%@%@
+", [existing hasSuffix:@"
+"] ? @"" : @"
+", selfPath] : [selfPath stringByAppendingString:@"
+"];
         [updated writeToFile:preloadPath atomically:YES encoding:NSUTF8StringEncoding error:nil];
         NSLog(@"[SSLoopbackEntry] queued preload for %@", guestBundleID);
     }
