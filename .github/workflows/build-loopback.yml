@@ -21,15 +21,16 @@ jobs:
           TOOLCHAIN=$(dirname $(dirname $(xcrun --find swiftc)))
           for spec in "SSLoopbackEntry:" "GuideTranslate:SSLE_NO_LOOPBACK" "LoopbackButton:SSLE_NO_TRANSLATE"; do
             name="${spec%%:*}"; def="${spec#*:}"
-            clang -arch arm64 -isysroot "$SDK" -miphoneos-version-min=15.0 -fobjc-arc \
+            clang -arch arm64 -isysroot "$SDK" -miphoneos-version-min=14.0 -fobjc-arc \
               ${def:+-D$def} -c -o dist/$name.o SSLoopbackEntry/SSLoopbackEntry.m
-            swiftc -target arm64-apple-ios15.0 -sdk "$SDK" -parse-as-library \
+            swiftc -target arm64-apple-ios14.0 -sdk "$SDK" -parse-as-library \
               -emit-library -o dist/$name.dylib \
               SSLoopbackEntry/SSLETranslate.swift dist/$name.o \
               -Xlinker -framework -Xlinker UIKit \
               -Xlinker -framework -Xlinker Foundation \
               -Xlinker -framework -Xlinker CoreGraphics \
               -Xlinker -weak_framework -Xlinker Translation \
+              -Xlinker -weak_framework -Xlinker SwiftUI \
               -Xlinker -install_name -Xlinker @rpath/$name.dylib
           done
           file dist/*.dylib
