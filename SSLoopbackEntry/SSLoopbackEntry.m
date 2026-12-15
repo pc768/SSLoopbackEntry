@@ -73,6 +73,7 @@ static void SSLEApplyMode(BOOL useLocalVPN) {
 + (instancetype)shared;
 - (void)showPanelFrom:(UIViewController *)presenter;
 - (void)ensureFloatingButton;
+- (NSString *)fixedTranslationFor:(NSString *)text;
 @end
 
 
@@ -590,8 +591,16 @@ static void SSLELoadTranslator(void) {
     NSMutableArray *out = [NSMutableArray array];
     for (UIScene *scene in UIApplication.sharedApplication.connectedScenes) {
         if (![scene isKindOfClass:UIWindowScene.class]) continue;
-        [out addObjectsFromArray:((UIWindowScene *)scene).windows];
+        for (UIWindow *w in ((UIWindowScene *)scene).windows)
+            if (![out containsObject:w]) [out addObject:w];
     }
+    // Presented sheets can live in a window that connectedScenes does
+    // not list (install sheet stayed English while pages translated).
+#pragma clang diagnostic push
+#pragma clang diagnostic ignored "-Wdeprecated-declarations"
+    for (UIWindow *w in UIApplication.sharedApplication.windows)
+        if (![out containsObject:w]) [out addObject:w];
+#pragma clang diagnostic pop
     return out;
 }
 
@@ -780,6 +789,9 @@ static BOOL sslePromptedAirplaneOff = NO;
 // Fixed strings apply immediately, with no translation queue.
 - (NSString *)fixedTranslationFor:(NSString *)text {
     if (!text.length) return nil;
+    text = [text stringByTrimmingCharactersInSet:
+        [NSCharacterSet whitespaceAndNewlineCharacterSet]];
+    if (!text.length) return nil;
     static NSDictionary<NSString *, NSString *> *fixed;
     static NSRegularExpression *daysRe;
     static dispatch_once_t once;
@@ -902,6 +914,74 @@ static BOOL sslePromptedAirplaneOff = NO;
         [self autoTranslateIn:sub depth:depth + 1];
     }
 }
+
+
+#ifndef SSLE_NO_TRANSLATE
+// The install sheet is SwiftUI: its text may never be reachable by
+// scanning window subviews, but it still goes through UILabel/UIButton
+// setters. Translate fixed strings at set time (exact match only, so
+// app names are untouched), SideStore process only.
+static BOOL SSLEInSideStore(void) {
+    static BOOL inSideStore;
+    static dispatch_once_t once;
+    dispatch_once(&once, ^{
+        inSideStore = [NSBundle.mainBundle.bundleIdentifier
+            isEqualToString:@"com.SideStore.SideStore"];
+    });
+    return inSideStore;
+}
+static void (*orig_labelSetText)(id, SEL, NSString *);
+static void hooked_labelSetText(id self, SEL _cmd, NSString *text) {
+    if (SSLEInSideStore()) {
+        NSString *fixed = [[SSLoopbackEntryHandler shared]
+            fixedTranslationFor:text];
+        if (fixed) text = fixed;
+    }
+    orig_labelSetText(self, _cmd, text);
+}
+static void (*orig_labelSetAttributedText)(id, SEL, NSAttributedString *);
+static void hooked_labelSetAttributedText(id self, SEL _cmd,
+                                          NSAttributedString *text) {
+    if (SSLEInSideStore() && text.length) {
+        NSString *fixed = [[SSLoopbackEntryHandler shared]
+            fixedTranslationFor:text.string];
+        if (fixed) {
+            NSMutableAttributedString *as = [text mutableCopy];
+            [as replaceCharactersInRange:NSMakeRange(0, as.length)
+                              withString:fixed];
+            text = as;
+        }
+    }
+    orig_labelSetAttributedText(self, _cmd, text);
+}
+static void (*orig_buttonSetTitle)(id, SEL, NSString *, UIControlState);
+static void hooked_buttonSetTitle(id self, SEL _cmd, NSString *title,
+                                  UIControlState state) {
+    if (SSLEInSideStore() && ((UIView *)self).tag != 0x53534C45) {
+        NSString *fixed = [[SSLoopbackEntryHandler shared]
+            fixedTranslationFor:title];
+        if (fixed) title = fixed;
+    }
+    orig_buttonSetTitle(self, _cmd, title, state);
+}
+static void SSLEInstallFixedTextHooks(void) {
+    static dispatch_once_t once;
+    dispatch_once(&once, ^{
+        Method m;
+        m = class_getInstanceMethod(UILabel.class, @selector(setText:));
+        orig_labelSetText = (void *)method_getImplementation(m);
+        method_setImplementation(m, (IMP)hooked_labelSetText);
+        m = class_getInstanceMethod(UILabel.class,
+                                    @selector(setAttributedText:));
+        orig_labelSetAttributedText = (void *)method_getImplementation(m);
+        method_setImplementation(m, (IMP)hooked_labelSetAttributedText);
+        m = class_getInstanceMethod(UIButton.class,
+                                    @selector(setTitle:forState:));
+        orig_buttonSetTitle = (void *)method_getImplementation(m);
+        method_setImplementation(m, (IMP)hooked_buttonSetTitle);
+    });
+}
+#endif
 
 // --- Diagnostic item 1: show loopback status instead of LocalDevVPN ---
 static volatile int ssleLoopbackOK = -1; // -1 unknown, 0 fail, 1 ok
@@ -1267,6 +1347,7 @@ static void SSLoopbackEntryInit(void) {
             method_setImplementation(m, (IMP)hooked_viewDidAppear);
 #ifndef SSLE_NO_TRANSLATE
             [NSURLProtocol registerClass:SSLEGuideProtocol.class];
+            SSLEInstallFixedTextHooks();
 #endif
             NSLog(@"[SSLoopbackEntry] loaded, useLocalVPN=%d", SSLEUseLocalVPN());
         }
