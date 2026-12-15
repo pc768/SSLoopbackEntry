@@ -786,7 +786,8 @@ static void SSLEPatchSheetStrings(void);
 
 #ifndef SSLE_NO_TRANSLATE
 - (void)overlaySheetIn:(UIWindow *)win {
-    for (UIView *v in [win.subviews copy]) if (v.tag == 0x53534C46) [v removeFromSuperview];
+    NSMutableArray *oldOverlays = [NSMutableArray array];
+    for (UIView *v in win.subviews) if (v.tag == 0x53534C46) [oldOverlays addObject:v];
     NSDictionary *map = @{
         @"Automatically consolidates all app extensions into a single main App ID": @"自动合并扩展到主 App ID",
         @"Use Original IPA Bundle ID": @"使用原 Bundle ID",
@@ -825,14 +826,21 @@ static void SSLEPatchSheetStrings(void);
                 o.backgroundColor = UIColor.whiteColor;
                 o.textColor = UIColor.blackColor;
             }
-            [win addSubview:o];
+            BOOL reused = NO;
+            for (UILabel *old in [oldOverlays copy]) {
+                if ([old.text isEqualToString:zh] && CGRectEqualToRect(old.frame, f)) {
+                    [oldOverlays removeObject:old]; reused = YES; break;
+                }
+            }
+            if (!reused) [win addSubview:o];
         }
         @try {
             NSArray *kids = [el accessibilityElements];
             if (kids.count) [stack addObjectsFromArray:kids];
         } @catch (__unused id e) {}
-        if ([el isKindOfClass:UIView.class]) [stack addObjectsFromArray:[(UIView *)el subviews]];
+        if ([el isKindOfClass:UIView.class] && [(UIView *)el tag] != 0x53534C46) [stack addObjectsFromArray:[(UIView *)el subviews]];
     }
+    for (UIView *v in oldOverlays) [v removeFromSuperview];
 }
 #endif
 
@@ -1523,8 +1531,7 @@ static void SSLoopbackEntryInit(void) {
             method_setImplementation(m, (IMP)hooked_viewDidAppear);
 #ifndef SSLE_NO_TRANSLATE
             [NSURLProtocol registerClass:SSLEGuideProtocol.class];
-            SSLEInstallFixedTextHooks(); SSLERebindCFBundle()        ;
-        #endif
+            SSLEInstallFixedTextHooks(); SSLERebindCFBundle();#endif
             NSLog(@"[SSLoopbackEntry] loaded, useLocalVPN=%d", SSLEUseLocalVPN());
         }
     });
