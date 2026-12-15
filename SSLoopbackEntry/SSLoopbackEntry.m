@@ -932,7 +932,7 @@ static BOOL SSLEInSideStore(void) {
 }
 static void (*orig_labelSetText)(id, SEL, NSString *);
 static void hooked_labelSetText(id self, SEL _cmd, NSString *text) {
-    if (SSLEInSideStore()) {
+    if (1) {
         NSString *fixed = [[SSLoopbackEntryHandler shared]
             fixedTranslationFor:text];
         if (fixed) text = fixed;
@@ -942,7 +942,7 @@ static void hooked_labelSetText(id self, SEL _cmd, NSString *text) {
 static void (*orig_labelSetAttributedText)(id, SEL, NSAttributedString *);
 static void hooked_labelSetAttributedText(id self, SEL _cmd,
                                           NSAttributedString *text) {
-    if (SSLEInSideStore() && text.length) {
+    if (text.length) {
         NSString *fixed = [[SSLoopbackEntryHandler shared]
             fixedTranslationFor:text.string];
         if (fixed) {
@@ -957,12 +957,21 @@ static void hooked_labelSetAttributedText(id self, SEL _cmd,
 static void (*orig_buttonSetTitle)(id, SEL, NSString *, UIControlState);
 static void hooked_buttonSetTitle(id self, SEL _cmd, NSString *title,
                                   UIControlState state) {
-    if (SSLEInSideStore() && ((UIView *)self).tag != 0x53534C45) {
+    if (((UIView *)self).tag != 0x53534C45) {
         NSString *fixed = [[SSLoopbackEntryHandler shared]
             fixedTranslationFor:title];
         if (fixed) title = fixed;
     }
     orig_buttonSetTitle(self, _cmd, title, state);
+}
+
+static NSString *(*orig_localized)(id, SEL, NSString *, NSString *, NSString *);
+static NSString *hooked_localized(id self, SEL _cmd, NSString *key, NSString *value, NSString *table) {
+    NSString *fixed = [[SSLoopbackEntryHandler shared] fixedTranslationFor:key];
+    if (fixed) return fixed;
+    NSString *r = orig_localized(self, _cmd, key, value, table);
+    fixed = [[SSLoopbackEntryHandler shared] fixedTranslationFor:r];
+    return fixed ?: r;
 }
 static void SSLEInstallFixedTextHooks(void) {
     static dispatch_once_t once;
@@ -979,6 +988,9 @@ static void SSLEInstallFixedTextHooks(void) {
                                     @selector(setTitle:forState:));
         orig_buttonSetTitle = (void *)method_getImplementation(m);
         method_setImplementation(m, (IMP)hooked_buttonSetTitle);
+        m = class_getInstanceMethod(NSBundle.class, @selector(localizedStringForKey:value:table:));
+        orig_localized = (void *)method_getImplementation(m);
+        method_setImplementation(m, (IMP)hooked_localized);
     });
 }
 #endif
