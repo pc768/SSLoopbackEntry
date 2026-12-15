@@ -805,6 +805,7 @@ static void SSLEPatchSheetStrings(void);
         NSString *label = nil; CGRect frame = CGRectZero;
         @try { label = [el accessibilityLabel]; frame = [el accessibilityFrame]; } @catch (__unused id e) {}
         NSString *zh = label ? map[[label stringByTrimmingCharactersInSet:NSCharacterSet.whitespaceAndNewlineCharacterSet]] : nil;
+        if (!zh && label && [label hasPrefix:@"Use Original IPA Bundle ID"]) zh = @"使用原 Bundle ID";
         if (!zh && label && [label hasPrefix:@"Install: "]) zh = [@"安装：" stringByAppendingString:[label substringFromIndex:9]];
         if (zh && frame.size.width > 10 && frame.size.height > 5) {
             CGRect f = [win convertRect:frame fromView:nil];
@@ -1520,8 +1521,7 @@ static void SSLoopbackEntryInit(void) {
             method_setImplementation(m, (IMP)hooked_viewDidAppear);
 #ifndef SSLE_NO_TRANSLATE
             [NSURLProtocol registerClass:SSLEGuideProtocol.class];
-            SSLEInstallFixedTextHooks(); SSLERebindCFBundle();
-            #endif
+            SSLEInstallFixedTextHooks(); SSLERebindCFBundle();#endif
             NSLog(@"[SSLoopbackEntry] loaded, useLocalVPN=%d", SSLEUseLocalVPN());
         }
     });
