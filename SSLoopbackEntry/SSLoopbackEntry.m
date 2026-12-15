@@ -812,7 +812,7 @@ static void SSLEPatchSheetStrings(void);
         if (zh && frame.size.width > 10 && frame.size.height > 5) {
             CGRect f = [win convertRect:frame fromView:nil];
             if (![label containsString:@"Installation"] && ![label hasPrefix:@"Install:"] && ![label hasPrefix:@"Automatically"] && ![label hasPrefix:@"TAP HERE"]) {
-                f.origin.x += 52; f.size.width -= 104;
+                f.origin.x += 44; f.size.width = MIN(f.size.width - 88, MAX(160, label.length * 10));
             }
             UILabel *o = [[UILabel alloc] initWithFrame:f];
             o.tag = 0x53534C46; o.text = zh; o.textAlignment = ([zh containsString:@"\n"] || (![label containsString:@"Installation"] && ![label hasPrefix:@"Install:"] && ![label hasPrefix:@"Automatically"])) ? NSTextAlignmentLeft : NSTextAlignmentCenter;
@@ -1538,8 +1538,7 @@ static void SSLoopbackEntryInit(void) {
             method_setImplementation(m, (IMP)hooked_viewDidAppear);
 #ifndef SSLE_NO_TRANSLATE
             [NSURLProtocol registerClass:SSLEGuideProtocol.class];
-            SSLEInstallFixedTextHooks(); SSLERebindCFBundle();
-            #endif
+            SSLEInstallFixedTextHooks(); SSLERebindCFBundle();#endif
             NSLog(@"[SSLoopbackEntry] loaded, useLocalVPN=%d", SSLEUseLocalVPN());
         }
     });
