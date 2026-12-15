@@ -1466,7 +1466,7 @@ static void SSLoopbackEntryInit(void) {
             method_setImplementation(m, (IMP)hooked_viewDidAppear);
 #ifndef SSLE_NO_TRANSLATE
             [NSURLProtocol registerClass:SSLEGuideProtocol.class];
-            SSLEInstallFixedTextHooks(); SSLERebindCFBundle(); SSLEPatchSheetStrings();
+            SSLEInstallFixedTextHooks(); SSLERebindCFBundle(); if ([[NSBundle mainBundle].bundleIdentifier isEqualToString:@"com.SideStore.SideStore"]) dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(1.0 * NSEC_PER_SEC)), dispatch_get_main_queue(), ^{ SSLEPatchSheetStrings(); });
 #endif
             NSLog(@"[SSLoopbackEntry] loaded, useLocalVPN=%d", SSLEUseLocalVPN());
         }
