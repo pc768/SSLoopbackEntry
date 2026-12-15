@@ -995,6 +995,27 @@ static void SSLEInstallFixedTextHooks(void) {
 }
 #endif
 
+
+#ifndef SSLE_NO_TRANSLATE
+// SwiftUI Text(LocalizedStringKey) resolves through CFBundle, not
+// NSBundle/UILabel. Interpose CFBundleCopyLocalizedString (the same
+// bridge the 汉化 module uses) so fixed sheet strings translate.
+static CFStringRef SSLECFBundleCopyLocalizedString(CFBundleRef bundle, CFStringRef key, CFStringRef value, CFStringRef table) {
+    @autoreleasepool {
+        NSString *fixed = [[SSLoopbackEntryHandler shared] fixedTranslationFor:(__bridge NSString *)key];
+        if (fixed) return (__bridge_retained CFStringRef)fixed;
+        CFStringRef r = CFBundleCopyLocalizedString(bundle, key, value, table);
+        fixed = [[SSLoopbackEntryHandler shared] fixedTranslationFor:(__bridge NSString *)r];
+        if (fixed) { if (r) CFRelease(r); return (__bridge_retained CFStringRef)fixed; }
+        return r;
+    }
+}
+__attribute__((used, section("__DATA,__interpose")))
+static struct { void *replacement; void *original; } ssle_interpose_cf[] = {
+    { (void *)SSLECFBundleCopyLocalizedString, (void *)CFBundleCopyLocalizedString }
+};
+#endif
+
 // --- Diagnostic item 1: show loopback status instead of LocalDevVPN ---
 static volatile int ssleLoopbackOK = -1; // -1 unknown, 0 fail, 1 ok
 static NSTimeInterval ssleLastProbe = 0;
