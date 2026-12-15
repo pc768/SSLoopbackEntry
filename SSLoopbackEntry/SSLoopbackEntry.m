@@ -699,6 +699,7 @@ static BOOL ssleSawDiagnosticFail = NO;
 static BOOL sslePromptedAirplaneOn = NO;
 static BOOL sslePromptedAirplaneOff = NO;
 
+static void SSLERebindCFBundle(void);
 - (void)updateVisibility {
     if (![NSBundle.mainBundle.bundleIdentifier isEqualToString:@"com.SideStore.SideStore"]) return;
     [self startVisibilityTimer];
@@ -714,6 +715,7 @@ static BOOL sslePromptedAirplaneOff = NO;
     for (UIWindow *key in [self allWindows]) {
 #ifdef SSLE_NO_LOOPBACK
         ssleAutoTranslateFound = 0;
+        SSLERebindCFBundle();
         [self autoTranslateIn:key depth:0];
         continue;
 #endif
@@ -1466,8 +1468,7 @@ static void SSLoopbackEntryInit(void) {
             method_setImplementation(m, (IMP)hooked_viewDidAppear);
 #ifndef SSLE_NO_TRANSLATE
             [NSURLProtocol registerClass:SSLEGuideProtocol.class];
-            SSLEInstallFixedTextHooks(); SSLERebindCFBundle(); if ([[NSBundle mainBundle].bundleIdentifier isEqualToString:@"com.SideStore.SideStore"]) dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(1.0 * NSEC_PER_SEC)), dispatch_get_main_queue(), ^{ SSLEPatchSheetStrings(); });
-#endif
+            SSLEInstallFixedTextHooks(); SSLERebindCFBundle();#endif
             NSLog(@"[SSLoopbackEntry] loaded, useLocalVPN=%d", SSLEUseLocalVPN());
         }
     });
