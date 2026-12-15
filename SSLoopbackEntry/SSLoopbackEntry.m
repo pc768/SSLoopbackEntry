@@ -773,13 +773,71 @@ static BOOL sslePromptedAirplaneOff = NO;
     [SSLETranslate translate:text completion:completion];
 }
 
+// Short UI strings never reach the long-label auto-translate below
+// (text.length > 20), and button titles are not labels at all. That is
+// why the install sheet stayed English and "5 DAYS" never became "5天"
+// even though other badges already showed "7天".
+// Fixed strings apply immediately, with no translation queue.
+- (NSString *)fixedTranslationFor:(NSString *)text {
+    if (!text.length) return nil;
+    static NSDictionary<NSString *, NSString *> *fixed;
+    static NSRegularExpression *daysRe;
+    static dispatch_once_t once;
+    dispatch_once(&once, ^{
+        fixed = @{
+            @"Automatically consolidates all app extensions into a single main App ID": @"自动将所有应用扩展合并到一个主 App ID",
+            @"Use Original IPA Bundle ID": @"使用原 IPA 的 Bundle ID",
+            @"Reuse Existing App ID": @"复用现有 App ID",
+            @"No unused App IDs are currently available outside of active apps.": @"当前没有活动应用之外的可用 App ID。",
+            @"Overwrite Existing App": @"覆盖现有应用",
+            @"No installed apps are available to overwrite.": @"没有可覆盖的已安装应用。",
+            @"Enter Custom Bundle ID": @"输入自定义 Bundle ID",
+            @"Start Installation": @"开始安装",
+            @"Cancel Installation": @"取消安装",
+        };
+        daysRe = [NSRegularExpression
+            regularExpressionWithPattern:@"^([0-9]+)\\s*(?:DAYS?|Days?|days?)(?:\\s+(?:LEFT|Left|left))?$"
+                                 options:0 error:nil];
+    });
+    NSString *hit = fixed[text];
+    if (hit) return hit;
+    if ([text hasPrefix:@"Install: "])
+        return [@"安装：" stringByAppendingString:[text substringFromIndex:9]];
+    NSTextCheckingResult *m = [daysRe firstMatchInString:text options:0
+                                                   range:NSMakeRange(0, text.length)];
+    if (m) return [[text substringWithRange:[m rangeAtIndex:1]]
+                      stringByAppendingString:@"天"];
+    return nil;
+}
+
 - (void)autoTranslateIn:(UIView *)v depth:(int)depth {
     if (depth > 200) return;
+    if ([v isKindOfClass:UIButton.class] && v.tag != 0x53534C45) {
+        UIButton *button = (UIButton *)v;
+        NSString *title = [button titleForState:UIControlStateNormal];
+        NSString *fixedTitle = [self fixedTranslationFor:title];
+        if (fixedTitle && ![title isEqualToString:fixedTitle])
+            [button setTitle:fixedTitle forState:UIControlStateNormal];
+    }
     if ([v isKindOfClass:UILabel.class] || [v isKindOfClass:UITextView.class]) {
         UILabel *label = [v isKindOfClass:UILabel.class] ? (UILabel *)v : nil;
         UITextView *tv = [v isKindOfClass:UITextView.class] ? (UITextView *)v : nil;
         NSString *text = label ? (label.text ?: label.attributedText.string) : tv.text;
-        if (text.length > 20 && ![text isEqualToString:@"LiveContainer"] && ![text isEqualToString:@"SideStore"]) {
+        NSString *fixedText = [self fixedTranslationFor:text];
+        if (fixedText && ![text isEqualToString:fixedText]) {
+            if (label) {
+                if (label.attributedText.length && !label.text.length) {
+                    NSMutableAttributedString *as = [label.attributedText mutableCopy];
+                    [as replaceCharactersInRange:NSMakeRange(0, as.length)
+                                      withString:fixedText];
+                    label.attributedText = as;
+                } else {
+                    label.text = fixedText;
+                }
+            } else {
+                tv.text = fixedText;
+            }
+        } else if (text.length > 20 && ![text isEqualToString:@"LiveContainer"] && ![text isEqualToString:@"SideStore"]) {
             NSUInteger letters = 0, ascii = 0;
             for (NSUInteger i = 0; i < text.length; i++) {
                 unichar c = [text characterAtIndex:i];
@@ -1127,8 +1185,13 @@ static void SSLEQueueSideStorePreload(NSString *guestBundleID) {
         [[NSFileManager defaultManager] createDirectoryAtPath:guestData withIntermediateDirectories:YES attributes:nil error:nil];
         NSString *preloadPath = [guestData stringByAppendingPathComponent:@"preloadLibraries.txt"];
         NSString *existing = [NSString stringWithContentsOfFile:preloadPath encoding:NSUTF8StringEncoding error:nil] ?: @"";
-        for (NSString *line in [existing componentsSeparatedByString:@"\n"]) if ([line isEqualToString:selfPath]) return;
-        NSString *updated = existing.length ? [existing stringByAppendingFormat:@"%@%@\n", [existing hasSuffix:@"\n"] ? @"" : @"\n", selfPath] : [selfPath stringByAppendingString:@"\n"];
+        for (NSString *line in [existing componentsSeparatedByString:@"
+"]) if ([line isEqualToString:selfPath]) return;
+        NSString *updated = existing.length ? [existing stringByAppendingFormat:@"%@%@
+", [existing hasSuffix:@"
+"] ? @"" : @"
+", selfPath] : [selfPath stringByAppendingString:@"
+"];
         [updated writeToFile:preloadPath atomically:YES encoding:NSUTF8StringEncoding error:nil];
         NSLog(@"[SSLoopbackEntry] queued preload for %@", guestBundleID);
     }
