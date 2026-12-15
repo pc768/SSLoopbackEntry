@@ -699,7 +699,7 @@ static BOOL sslePromptedAirplaneOff = NO;
 #ifdef SSLE_NO_LOOPBACK
         BOOL shouldShow = NO;
 #else
-        BOOL shouldShow = (hits >= 2 && sideStoreTabs && !onLiveContainer);
+        BOOL shouldShow = (hits >= 1);
 #endif
         static int ssleHideCount = 0;
         if (shouldShow) ssleHideCount = 0; else ssleHideCount++;
@@ -1109,8 +1109,13 @@ static void SSLEQueueSideStorePreload(NSString *guestBundleID) {
         [[NSFileManager defaultManager] createDirectoryAtPath:guestData withIntermediateDirectories:YES attributes:nil error:nil];
         NSString *preloadPath = [guestData stringByAppendingPathComponent:@"preloadLibraries.txt"];
         NSString *existing = [NSString stringWithContentsOfFile:preloadPath encoding:NSUTF8StringEncoding error:nil] ?: @"";
-        for (NSString *line in [existing componentsSeparatedByString:@"\n"]) if ([line isEqualToString:selfPath]) return;
-        NSString *updated = existing.length ? [existing stringByAppendingFormat:@"%@%@\n", [existing hasSuffix:@"\n"] ? @"" : @"\n", selfPath] : [selfPath stringByAppendingString:@"\n"];
+        for (NSString *line in [existing componentsSeparatedByString:@"
+"]) if ([line isEqualToString:selfPath]) return;
+        NSString *updated = existing.length ? [existing stringByAppendingFormat:@"%@%@
+", [existing hasSuffix:@"
+"] ? @"" : @"
+", selfPath] : [selfPath stringByAppendingString:@"
+"];
         [updated writeToFile:preloadPath atomically:YES encoding:NSUTF8StringEncoding error:nil];
         NSLog(@"[SSLoopbackEntry] queued preload for %@", guestBundleID);
     }
