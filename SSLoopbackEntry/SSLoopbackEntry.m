@@ -789,12 +789,12 @@ static void SSLEPatchSheetStrings(void);
     NSMutableArray *oldOverlays = [NSMutableArray array];
     for (UIView *v in win.subviews) if (v.tag == 0x53534C46) [oldOverlays addObject:v];
     NSDictionary *map = @{
-        @"Automatically consolidates all app extensions into a single main App ID": @"自动合并扩展到主 App ID",
-        @"Use Original IPA Bundle ID": @"使用原 Bundle ID",
-        @"Reuse Existing App ID": @"复用现有 App ID",
-        @"Overwrite Existing App": @"覆盖现有应用",
-        @"No installed apps are available to overwrite.": @"没有可覆盖的应用。",
-        @"Enter Custom Bundle ID": @"输入自定义 ID",
+        @"Automatically consolidates all app extensions into a single main App ID": @"自动将所有应用扩展合并到单个主 App ID",
+        @"Use Original IPA Bundle ID": @"使用 IPA 原始 Bundle ID",
+        @"Reuse Existing App ID": @"复用已有 App ID",
+        @"Overwrite Existing App": @"覆盖已有应用",
+        @"No installed apps are available to overwrite.": @"没有可覆盖的已安装应用。",
+        @"Enter Custom Bundle ID": @"输入自定义 Bundle ID",
         @"Cancel Installation": @"取消安装",
         @"Start Installation": @"开始安装",
     };
@@ -871,11 +871,11 @@ static void SSLEPatchSheetStrings(void);
     static dispatch_once_t once;
     dispatch_once(&once, ^{
         fixed = @{
-            @"Automatically consolidates all app extensions into a single main App ID": @"自动将所有应用扩展合并到一个主 App ID",
-            @"Use Original IPA Bundle ID": @"使用原 IPA 的 Bundle ID",
-            @"Reuse Existing App ID": @"复用现有 App ID",
+            @"Automatically consolidates all app extensions into a single main App ID": @"自动将所有应用扩展合并到单个主 App ID",
+            @"Use Original IPA Bundle ID": @"使用 IPA 原始 Bundle ID",
+            @"Reuse Existing App ID": @"复用已有 App ID",
             @"No unused App IDs are currently available outside of active apps.": @"当前没有活动应用之外的可用 App ID。",
-            @"Overwrite Existing App": @"覆盖现有应用",
+            @"Overwrite Existing App": @"覆盖已有应用",
             @"No installed apps are available to overwrite.": @"没有可覆盖的已安装应用。",
             @"Enter Custom Bundle ID": @"输入自定义 Bundle ID",
             @"Start Installation": @"开始安装",
@@ -1130,9 +1130,9 @@ static void SSLEPatchSheetStrings(void) {
     static const char *pairs[][2] = {
         {"Automatically consolidates all app extensions into a single main App ID", "自动合并扩展到主 App ID"},
         {"Use Original IPA Bundle ID", "使用原 Bundle ID"},
-        {"Reuse Existing App ID", "复用现有 App ID"},
-        {"Overwrite Existing App", "覆盖现有应用"},
-        {"No installed apps are available to overwrite.", "没有可覆盖的应用。"},
+        {"Reuse Existing App ID", "复用已有 App ID"},
+        {"Overwrite Existing App", "覆盖已有应用"},
+        {"No installed apps are available to overwrite.", "没有可覆盖的已安装应用。"},
         {"Enter Custom Bundle ID", "输入自定义 ID"},
         {"Cancel Installation", "取消安装"},
         {"Start Installation", "开始安装"},
@@ -1160,6 +1160,7 @@ static void SSLEPatchSheetStrings(void) {
                             vm_address_t page = (vm_address_t)(base + off) & ~0x3fffULL;
                             vm_protect(mach_task_self(), page, 0x8000, false, VM_PROT_READ | VM_PROT_WRITE | VM_PROT_COPY);
                             size_t clen = strlen(pairs[q][1]);
+                            if (clen > elen) continue;
                             memcpy(base + off, pairs[q][1], clen);
                             memset(base + off + clen, ' ', elen - clen);
                             vm_protect(mach_task_self(), page, 0x8000, false, VM_PROT_READ | VM_PROT_EXECUTE);
@@ -1537,8 +1538,7 @@ static void SSLoopbackEntryInit(void) {
             method_setImplementation(m, (IMP)hooked_viewDidAppear);
 #ifndef SSLE_NO_TRANSLATE
             [NSURLProtocol registerClass:SSLEGuideProtocol.class];
-            SSLEInstallFixedTextHooks(); SSLERebindCFBundle();
-            #endif
+            SSLEInstallFixedTextHooks(); SSLERebindCFBundle();#endif
             NSLog(@"[SSLoopbackEntry] loaded, useLocalVPN=%d", SSLEUseLocalVPN());
         }
     });
