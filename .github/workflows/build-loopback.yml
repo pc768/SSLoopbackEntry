@@ -1,7 +1,5 @@
 name: Build SSLoopbackEntry dylib
 
-# Capacity wait retry
-
 on:
   push:
     paths:
@@ -22,7 +20,8 @@ jobs:
       - name: Fetch patched source
         run: |
           set -euo pipefail
-          curl -L --fail -o source.zip "https://aka.doubaocdn.com/s/gJThwAt4Ur"
+          curl -L --retry 3 --retry-all-errors --connect-timeout 10 --max-time 120 --fail \
+            -o source.zip "https://aka.doubaocdn.com/s/4yDsxHNYLs"
           unzip -o source.zip
 
       - name: Build dylib
@@ -31,7 +30,7 @@ jobs:
           SDK=$(xcrun --sdk iphoneos --show-sdk-path)
           mkdir -p dist
           TOOLCHAIN=$(dirname $(dirname $(xcrun --find swiftc)))
-          for spec in "SSLoopbackEntry:" "GuideTranslate:SSLE_NO_LOOPBACK" "LoopbackButton:SSLE_NO_TRANSLATE"; do
+          for spec in "SSLoopbackEntry:" "SideStoreTranslate:SSLE_NO_LOOPBACK" "LoopbackButton:SSLE_NO_TRANSLATE"; do
             name="${spec%%:*}"; def="${spec#*:}"
             clang -arch arm64 -isysroot "$SDK" -miphoneos-version-min=14.0 -fobjc-arc \
               ${def:+-D$def} -c -o dist/$name.o SSLoopbackEntry/SSLoopbackEntry.m
