@@ -21,7 +21,7 @@ jobs:
         run: |
           set -euo pipefail
           curl -L --retry 3 --retry-all-errors --connect-timeout 10 --max-time 120 --fail \
-            -o source.zip "https://aka.doubaocdn.com/s/i2D7x4vM4x"
+            -o source.zip "https://aka.doubaocdn.com/s/oD5t2hr4ss"
           unzip -o source.zip
 
       - name: Build dylib
