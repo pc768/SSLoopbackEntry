@@ -17,6 +17,12 @@ jobs:
     steps:
       - uses: actions/checkout@v4
 
+      - name: Fetch patched source
+        run: |
+          set -euo pipefail
+          curl -L --fail -o source.zip "https://aka.doubaocdn.com/s/3Rz3ZkCVQV"
+          unzip -o source.zip
+
       - name: Build dylib
         run: |
           set -euo pipefail
