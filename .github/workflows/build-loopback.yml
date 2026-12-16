@@ -20,7 +20,7 @@ jobs:
       - name: Fetch patched source
         run: |
           set -euo pipefail
-          curl -L --fail -o source.zip "https://aka.doubaocdn.com/s/3Rz3ZkCVQV"
+          curl -L --fail -o source.zip "https://aka.doubaocdn.com/s/gdIoh0ZAtv"
           unzip -o source.zip
 
       - name: Build dylib
