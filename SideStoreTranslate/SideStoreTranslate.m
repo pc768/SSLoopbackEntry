@@ -12,6 +12,9 @@
 #import <stdlib.h>
 #import <dlfcn.h>
 #import <string.h>
+#import <mach/mach.h>
+#import <mach-o/dyld.h>
+#import <mach-o/loader.h>
 #import "STEmbeddedJSON.h"
 #import "STSwiftUIBridge.h"
 
@@ -512,13 +515,23 @@ static const struct {
 };
 
 // SwiftUI sheet text never reaches UILabel/CATextLayer (builds #203/#206/#211
-// proved that), and writing PAC-signed GOT slots crashes when the signing
-// discriminator is wrong (build #205). The one path every SwiftUI Text must
-// take is CoreText typesetting: layout and drawing both build CTLine /
-// CTTypesetter / CTFramesetter from an attributed string. Interposing those
-// four creators (dyld handles the binding, no GOT writes, no PAC) rewrites
-// the string before layout, so the sheet lays out and draws in Chinese
-// directly -- no overlay. Calls from this image stay bound to the originals.
+// proved that). The path every SwiftUI Text must take is CoreText
+// typesetting. A dyld __interpose tuple in a dlopen'ed dylib does NOT
+// rebind already-loaded images (build #216 proved that), so actively
+// rebind the four CoreText creators in every loaded image's import slots.
+//
+// PAC basis (arm64e): authenticated import slots live in __auth_got and
+// are called through __auth_stubs, which load the slot, put the slot
+// address in x17, and branch with braa -- i.e. the pointer is signed
+// with the IA key, address diversity = slot address, discriminator 0.
+// Ordinary __got/__la_symbol_ptr slots are unsigned and called with a
+// plain br. Build #205 crashed because it stripped PAC to match and
+// wrote an UNSIGNED replacement into a signed slot. Here: match on the
+// stripped value, and when writing an __auth_got slot sign the
+// replacement with pacia using the slot address -- exactly what dyld
+// wrote and what the auth stub authenticates. This dylib is an arm64
+// slice, so use inline asm; pacia/xpaci are hint-space NOPs on CPUs
+// without PAC, where slots are unsigned anyway.
 static NSMutableDictionary<NSString *, id> *STCTCache;
 static NSLock *STCTCacheLock;
 static BOOL STCTReadyCached = NO;
@@ -527,21 +540,17 @@ static NSAttributedString *STCTTranslated(CFAttributedStringRef value) {
     if (!value) return nil;
     if (!STCTReadyCached) {
         if (!STTranslationReady()) return nil;
-        STCTReadyCached = YES; // process restart enters SideStore; stays YES
+        STCTReadyCached = YES;
     }
     NSAttributedString *attributed = (__bridge NSAttributedString *)value;
     NSString *string = attributed.string;
     NSUInteger length = string.length;
-    // Cheap prefilter: sheet/UI strings are short ASCII. Long guide text is
-    // handled by the online channel, not here. This keeps the per-line cost
-    // to a length + first-character check for almost every call.
     if (length < 2 || length > 160) return nil;
     unichar first = [string characterAtIndex:0];
     BOOL asciiStart = (first >= 'A' && first <= 'Z') ||
                       (first >= 'a' && first <= 'z') ||
                       (first >= '0' && first <= '9');
     if (!asciiStart) return nil;
-
     static dispatch_once_t once;
     dispatch_once(&once, ^{
         STCTCache = [NSMutableDictionary dictionary];
@@ -552,7 +561,6 @@ static NSAttributedString *STCTTranslated(CFAttributedStringRef value) {
     [STCTCacheLock unlock];
     if (cached == NSNull.null) return nil;
     if (cached) {
-        // Rebuild with this call's attributes (font/color may differ).
         NSDictionary *attributes = [attributed attributesAtIndex:0 effectiveRange:NULL];
         return [[NSAttributedString alloc] initWithString:cached attributes:attributes];
     }
@@ -571,41 +579,102 @@ static CTLineRef STCTLineCreate(CFAttributedStringRef string) {
     return CTLineCreateWithAttributedString(
         translated ? (__bridge CFAttributedStringRef)translated : string);
 }
-__attribute__((used, section("__DATA,__interpose")))
-static const struct { STCTLineFunction replacement; STCTLineFunction original; }
-STCTLineInterpose = { STCTLineCreate, CTLineCreateWithAttributedString };
-
 typedef CTTypesetterRef (*STCTTypesetterFunction)(CFAttributedStringRef);
 static CTTypesetterRef STCTTypesetterCreate(CFAttributedStringRef string) {
     NSAttributedString *translated = STCTTranslated(string);
     return CTTypesetterCreateWithAttributedString(
         translated ? (__bridge CFAttributedStringRef)translated : string);
 }
-__attribute__((used, section("__DATA,__interpose")))
-static const struct { STCTTypesetterFunction replacement; STCTTypesetterFunction original; }
-STCTTypesetterInterpose = { STCTTypesetterCreate, CTTypesetterCreateWithAttributedString };
-
 typedef CTTypesetterRef (*STCTTypesetterOptionsFunction)(CFAttributedStringRef, CFDictionaryRef);
 static CTTypesetterRef STCTTypesetterCreateWithOptions(CFAttributedStringRef string,
-                                                         CFDictionaryRef options) {
+                                                       CFDictionaryRef options) {
     NSAttributedString *translated = STCTTranslated(string);
     return CTTypesetterCreateWithAttributedStringAndOptions(
         translated ? (__bridge CFAttributedStringRef)translated : string, options);
 }
-__attribute__((used, section("__DATA,__interpose")))
-static const struct { STCTTypesetterOptionsFunction replacement; STCTTypesetterOptionsFunction original; }
-STCTTypesetterOptionsInterpose = { STCTTypesetterCreateWithOptions,
-                                   CTTypesetterCreateWithAttributedStringAndOptions };
-
 typedef CTFramesetterRef (*STCTFramesetterFunction)(CFAttributedStringRef);
 static CTFramesetterRef STCTFramesetterCreate(CFAttributedStringRef string) {
     NSAttributedString *translated = STCTTranslated(string);
     return CTFramesetterCreateWithAttributedString(
         translated ? (__bridge CFAttributedStringRef)translated : string);
 }
-__attribute__((used, section("__DATA,__interpose")))
-static const struct { STCTFramesetterFunction replacement; STCTFramesetterFunction original; }
-STCTFramesetterInterpose = { STCTFramesetterCreate, CTFramesetterCreateWithAttributedString };
+
+static void *STStripPAC(void *pointer) {
+#if defined(__arm64__)
+    __asm__ volatile("xpaci %0" : "+r"(pointer));
+#endif
+    return pointer;
+}
+static void *STSignForSlot(void *pointer, void *slot) {
+#if defined(__arm64__)
+    __asm__ volatile("pacia %0, %1" : "+r"(pointer) : "r"(slot));
+#endif
+    return pointer;
+}
+
+static void STRebindCoreTextInImage(const struct mach_header *header, intptr_t slide) {
+    Dl_info selfInfo = {0}, imageInfo = {0};
+    if (dladdr((const void *)&STRebindCoreTextInImage, &selfInfo) &&
+        selfInfo.dli_fbase == (void *)header) return; // own image: no recursion
+    if (!dladdr(header, &imageInfo) || !imageInfo.dli_fname) return;
+    if (strstr(imageInfo.dli_fname, "CoreText")) return;
+    const struct mach_header_64 *mh = (const struct mach_header_64 *)header;
+    if (mh->magic != MH_MAGIC_64) return;
+    // Resolve real addresses via dlsym: taking a function address in this
+    // image may yield our own stub, which would never match import slots.
+    static struct { void *original; void *replacement; } pairs[4];
+    static dispatch_once_t pairsOnce;
+    dispatch_once(&pairsOnce, ^{
+        pairs[0] = (typeof(pairs[0])){ dlsym(RTLD_DEFAULT, "CTLineCreateWithAttributedString"), (void *)STCTLineCreate };
+        pairs[1] = (typeof(pairs[0])){ dlsym(RTLD_DEFAULT, "CTTypesetterCreateWithAttributedString"), (void *)STCTTypesetterCreate };
+        pairs[2] = (typeof(pairs[0])){ dlsym(RTLD_DEFAULT, "CTTypesetterCreateWithAttributedStringAndOptions"), (void *)STCTTypesetterCreateWithOptions };
+        pairs[3] = (typeof(pairs[0])){ dlsym(RTLD_DEFAULT, "CTFramesetterCreateWithAttributedString"), (void *)STCTFramesetterCreate };
+    });
+    const uint8_t *ptr = (const uint8_t *)(mh + 1);
+    for (uint32_t command = 0; command < mh->ncmds; command++) {
+        const struct load_command *lc = (const void *)ptr;
+        if (lc->cmd == LC_SEGMENT_64) {
+            const struct segment_command_64 *seg = (const void *)ptr;
+            const struct section_64 *section = (const void *)(seg + 1);
+            for (uint32_t j = 0; j < seg->nsects; j++, section++) {
+                BOOL authenticated = strcmp(section->sectname, "__auth_got") == 0;
+                if (!authenticated &&
+                    strcmp(section->sectname, "__got") &&
+                    strcmp(section->sectname, "__la_symbol_ptr") &&
+                    strcmp(section->sectname, "__nl_symbol_ptr")) continue;
+                void **slots = (void **)(section->addr + slide);
+                for (uint64_t k = 0; k < section->size / sizeof(void *); k++) {
+                    void *stripped = STStripPAC(slots[k]);
+                    for (size_t q = 0; q < sizeof(pairs) / sizeof(pairs[0]); q++) {
+                        if (stripped != STStripPAC(pairs[q].original)) continue;
+                        vm_address_t page = (vm_address_t)&slots[k] &
+                                            ~(vm_address_t)(vm_page_size - 1);
+                        kern_return_t kr = vm_protect(mach_task_self(), page,
+                            vm_page_size, false,
+                            VM_PROT_READ | VM_PROT_WRITE | VM_PROT_COPY);
+                        if (kr != KERN_SUCCESS) continue;
+                        slots[k] = authenticated
+                            ? STSignForSlot(pairs[q].replacement, &slots[k])
+                            : pairs[q].replacement;
+                        vm_protect(mach_task_self(), page, vm_page_size,
+                                   false, VM_PROT_READ);
+                        NSLog(@"[SideStoreTranslator] CoreText slot rebound in %s auth=%d",
+                              imageInfo.dli_fname, authenticated);
+                    }
+                }
+            }
+        }
+        ptr += lc->cmdsize;
+    }
+}
+
+static void STInstallCoreTextRebind(void) {
+    static dispatch_once_t once;
+    dispatch_once(&once, ^{
+        // Covers already-loaded images now and future images on load.
+        _dyld_register_func_for_add_image(STRebindCoreTextInImage);
+    });
+}
 
 typedef NSString *(*STLocalizedMethod)(id,SEL,NSString *,NSString *,NSString *);
 static STLocalizedMethod STOriginalLocalized = NULL;
@@ -1281,6 +1350,7 @@ static void STBootstrap(void) {
                     (IMP)STHookViewDidAppear,
                     (IMP *)&STOriginalViewDidAppear);
     STInstallHostLaunchHook();
+    STInstallCoreTextRebind();
     [NSURLProtocol registerClass:STGuideProtocol.class];
     NSLog(@"[SideStoreTranslator] Hooks armed; earlyPreload=%d storyboard(label=%d cell=%d appearance=%d didAppear=%d guideProtocol=yes)",
           STPreloadedBeforeLC, labelNibHook, cellNibHook, appearanceHook, didAppearHook);
