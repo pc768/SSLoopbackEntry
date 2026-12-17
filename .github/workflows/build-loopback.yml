@@ -35,6 +35,7 @@ jobs:
             SideStoreTranslate/SSLETranslate.swift \
             dist/SideStoreTranslate.o dist/SwiftUIImports.o \
             -Xlinker -framework -Xlinker UIKit \
+            -Xlinker -framework -Xlinker QuartzCore \
             -Xlinker -framework -Xlinker Foundation \
             -Xlinker -framework -Xlinker CoreGraphics \
             -Xlinker -framework -Xlinker CoreFoundation \
