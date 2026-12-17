@@ -4,7 +4,6 @@
 #import <Foundation/Foundation.h>
 #import <CoreFoundation/CoreFoundation.h>
 #import <UIKit/UIKit.h>
-#import <QuartzCore/QuartzCore.h>
 #import <objc/message.h>
 #import <objc/runtime.h>
 #import <sys/stat.h>
@@ -525,16 +524,6 @@ static STSetTextMethod STOriginalLabel = NULL;
 static void STHookLabel(UILabel *self, SEL command, NSString *text) {
     STOriginalLabel(self, command, STReplace(text));
 }
-typedef void (*STTextLayerMethod)(id,SEL,id);
-static STTextLayerMethod STOriginalTextLayer = NULL;
-static void STHookTextLayer(CATextLayer *self, SEL command, id value) {
-    if ([value isKindOfClass:NSString.class]) {
-        value = STReplace(value);
-    } else if ([value isKindOfClass:NSAttributedString.class]) {
-        value = STTranslatedAttributed(value);
-    }
-    STOriginalTextLayer(self, command, value);
-}
 typedef void (*STButtonMethod)(id,SEL,NSString *,UIControlState);
 static STButtonMethod STOriginalButton = NULL;
 static void STHookButton(UIButton *self, SEL command, NSString *title, UIControlState state) {
@@ -869,24 +858,8 @@ static void STLocalizeButton(UIButton *button) {
     objc_setAssociatedObject(button, STLabelProcessedTextKey, normalTitle ?: @"",
                              OBJC_ASSOCIATION_COPY_NONATOMIC);
 }
-static void STLocalizeLayerTree(CALayer *layer, int depth) {
-    if (!layer || depth > 40 || layer.hidden || layer.opacity <= 0.01) return;
-    if ([layer isKindOfClass:CATextLayer.class]) {
-        CATextLayer *textLayer = (CATextLayer *)layer;
-        id value = textLayer.string;
-        if ([value isKindOfClass:NSString.class]) {
-            NSString *zh = STTranslation(value);
-            if (zh.length && ![zh isEqualToString:value]) textLayer.string = zh;
-        } else if ([value isKindOfClass:NSAttributedString.class]) {
-            NSAttributedString *zh = STTranslatedAttributed(value);
-            if (zh != value) textLayer.string = zh;
-        }
-    }
-    for (CALayer *child in layer.sublayers) STLocalizeLayerTree(child, depth + 1);
-}
 static void STLocalizeViewTree(UIView *view) {
     if (!view || view.hidden || view.alpha <= 0.01) return;
-    STLocalizeLayerTree(view.layer, 0);
     if ([view isKindOfClass:UILabel.class]) {
         STLocalizeLabel((UILabel *)view);
     } else if ([view isKindOfClass:UIButton.class]) {
@@ -1138,8 +1111,6 @@ static void STBootstrap(void) {
     // no user-input fields, no editing of installed apps or signing data.
     STReplaceMethod(UILabel.class, @selector(setText:),
                     (IMP)STHookLabel, (IMP *)&STOriginalLabel);
-    STReplaceMethod(CATextLayer.class, @selector(setString:),
-                    (IMP)STHookTextLayer, (IMP *)&STOriginalTextLayer);
     STReplaceMethod(UILabel.class, @selector(setAttributedText:),
                     (IMP)STHookLabelAttributed, (IMP *)&STOriginalLabelAttributed);
     STReplaceMethod(UIButton.class, @selector(setTitle:forState:),

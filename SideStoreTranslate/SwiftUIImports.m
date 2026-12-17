@@ -16,10 +16,6 @@ extern void STOriginalKeyLiteral(void)
 extern void STSwiftUIKeyValue(void);
 extern void STOriginalKeyValue(void)
     __asm__("_$s7SwiftUI18LocalizedStringKeyVyACSScfC");
-extern void STSwiftUIAppendLiteral(void);
-extern void STOriginalAppendLiteral(void)
-    __asm__("_$s7SwiftUI18LocalizedStringKeyV0D13InterpolationV13appendLiteralyySSF");
-
 static void STRebindSlots(const struct mach_header *header, intptr_t slide) {
     Dl_info image;
     if (!dladdr(header, &image) || !image.dli_fname ||
@@ -34,7 +30,6 @@ static void STRebindSlots(const struct mach_header *header, intptr_t slide) {
         { (void *)STOriginalTextStringProtocol, (void *)STSwiftUITextStringProtocol },
         { (void *)STOriginalKeyLiteral, (void *)STSwiftUIKeyLiteral },
         { (void *)STOriginalKeyValue, (void *)STSwiftUIKeyValue },
-        { (void *)STOriginalAppendLiteral, (void *)STSwiftUIAppendLiteral },
     };
 
     const uint8_t *ptr = (const uint8_t *)(mh + 1);
@@ -51,11 +46,12 @@ static void STRebindSlots(const struct mach_header *header, intptr_t slide) {
                 void **slots = (void **)(section->addr + slide);
                 for (uint64_t k = 0; k < section->size / sizeof(void *); k++) {
                     for (size_t p = 0; p < sizeof(pairs) / sizeof(pairs[0]); p++) {
-                        // arm64e GOT slots may carry PAC signatures in the
-                        // top bits; compare the stripped user-space address.
-                        uintptr_t slotAddr = (uintptr_t)slots[k] & 0x00007fffffffffffULL;
-                        uintptr_t origAddr = (uintptr_t)pairs[p].original & 0x00007fffffffffffULL;
-                        if (slotAddr != origAddr) continue;
+                        // Exact pointer match only. Do NOT strip PAC bits:
+                        // writing an unsigned replacement into a PAC-signed
+                        // GOT slot makes the call site's authentication fail
+                        // and crashes (build #205, install sheet). Signed
+                        // slots are left untouched.
+                        if (slots[k] != pairs[p].original) continue;
                         vm_address_t page = (vm_address_t)&slots[k] & ~0x3fffULL;
                         vm_protect(mach_task_self(), page, 0x4000, false,
                                    VM_PROT_READ | VM_PROT_WRITE | VM_PROT_COPY);
