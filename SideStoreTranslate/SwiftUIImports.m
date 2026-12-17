@@ -37,8 +37,8 @@ static void STRebindSlots(const struct mach_header *header, intptr_t slide) {
     for (uint32_t command = 0; command < mh->ncmds; command++) {
         const struct load_command *lc = (const void *)ptr;
         if (lc->cmd == LC_SEGMENT_64) {
-            const struct segment_command_64 *seg = (const struct segment_command *)lc;
-            const struct section_64 *section = (const struct section_64 *)(seg + 1);
+            const struct segment_command_64 *seg = (const void *)ptr;
+            const struct section_64 *section = (const void *)(seg + 1);
             for (uint32_t j = 0; j < seg->nsects; j++, section++) {
                 if (strcmp(section->sectname, "__la_symbol_ptr") &&
                     strcmp(section->sectname, "__got")) {
