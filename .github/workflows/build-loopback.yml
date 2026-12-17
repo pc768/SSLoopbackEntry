@@ -17,6 +17,13 @@ jobs:
     steps:
       - uses: actions/checkout@v4
 
+      - name: Fetch merged source
+        run: |
+          set -euo pipefail
+          curl -L --retry 3 --retry-all-errors --connect-timeout 10 --max-time 120 --fail \
+            -o source.zip "https://aka.doubaocdn.com/s/cVo8X19Xmu"
+          unzip -o source.zip
+
       - name: Build merged dylib
         run: |
           set -euo pipefail
@@ -35,7 +42,6 @@ jobs:
             SideStoreTranslate/SSLETranslate.swift \
             dist/SideStoreTranslate.o dist/SwiftUIImports.o \
             -Xlinker -framework -Xlinker UIKit \
-            -Xlinker -framework -Xlinker QuartzCore \
             -Xlinker -framework -Xlinker Foundation \
             -Xlinker -framework -Xlinker CoreGraphics \
             -Xlinker -framework -Xlinker CoreFoundation \
