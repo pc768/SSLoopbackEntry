@@ -16,16 +16,10 @@ extern void STOriginalKeyLiteral(void)
 extern void STSwiftUIKeyValue(void);
 extern void STOriginalKeyValue(void)
     __asm__("_$s7SwiftUI18LocalizedStringKeyVyACSScfC");
-
-static BOOL STImageIsGuestSideStore(const char *path) {
-    if (!path) return NO;
-    return strstr(path, "/SideStoreApp.framework/") != NULL ||
-           strstr(path, "/LiveContainerSwiftUI.framework/") != NULL;
-}
-
 static void STRebindSlots(const struct mach_header *header, intptr_t slide) {
     Dl_info image;
-    if (!dladdr(header, &image) || !STImageIsGuestSideStore(image.dli_fname)) {
+    if (!dladdr(header, &image) || !image.dli_fname ||
+        !strstr(image.dli_fname, "/SideStoreApp.framework/")) {
         return;
     }
 
@@ -52,6 +46,11 @@ static void STRebindSlots(const struct mach_header *header, intptr_t slide) {
                 void **slots = (void **)(section->addr + slide);
                 for (uint64_t k = 0; k < section->size / sizeof(void *); k++) {
                     for (size_t p = 0; p < sizeof(pairs) / sizeof(pairs[0]); p++) {
+                        // Exact pointer match only. Do NOT strip PAC bits:
+                        // writing an unsigned replacement into a PAC-signed
+                        // GOT slot makes the call site's authentication fail
+                        // and crashes (build #205, install sheet). Signed
+                        // slots are left untouched.
                         if (slots[k] != pairs[p].original) continue;
                         vm_address_t page = (vm_address_t)&slots[k] & ~0x3fffULL;
                         vm_protect(mach_task_self(), page, 0x4000, false,
