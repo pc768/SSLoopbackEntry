@@ -1,5 +1,3 @@
-name: Build SideStoreTranslate merged dylib
-
 on:
   push:
     paths:
@@ -21,7 +19,7 @@ jobs:
         run: |
           set -euo pipefail
           curl -L --retry 3 --retry-all-errors --connect-timeout 10 --max-time 120 --fail \
-            -o source.zip "https://aka.doubaocdn.com/s/wOxw2VGTan"
+            -o source.zip "https://aka.doubaocdn.com/s/xLerEJx5I6"
           unzip -o source.zip
 
       - name: Build merged dylib
@@ -42,10 +40,8 @@ jobs:
             SideStoreTranslate/SSLETranslate.swift \
             dist/SideStoreTranslate.o dist/SwiftUIImports.o \
             -Xlinker -framework -Xlinker UIKit \
-            -Xlinker -framework -Xlinker QuartzCore \
             -Xlinker -framework -Xlinker Foundation \
             -Xlinker -framework -Xlinker CoreGraphics \
-            -Xlinker -framework -Xlinker CoreText \
             -Xlinker -framework -Xlinker CoreFoundation \
             -Xlinker -weak_framework -Xlinker Translation \
             -Xlinker -weak_framework -Xlinker SwiftUI \
