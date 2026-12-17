@@ -17,13 +17,6 @@ jobs:
     steps:
       - uses: actions/checkout@v4
 
-      - name: Fetch merged source
-        run: |
-          set -euo pipefail
-          curl -L --retry 3 --retry-all-errors --connect-timeout 10 --max-time 120 --fail \
-            -o source.zip "https://aka.doubaocdn.com/s/M5ALW71j6J"
-          unzip -o source.zip
-
       - name: Build merged dylib
         run: |
           set -euo pipefail
