@@ -5,6 +5,7 @@
 #import <CoreFoundation/CoreFoundation.h>
 #import <UIKit/UIKit.h>
 #import <QuartzCore/QuartzCore.h>
+#import <CoreText/CoreText.h>
 #import <objc/message.h>
 #import <objc/runtime.h>
 #import <sys/stat.h>
@@ -509,6 +510,102 @@ static const struct {
     STCFBundleCopyLocalizedString,
     CFBundleCopyLocalizedString
 };
+
+// SwiftUI sheet text never reaches UILabel/CATextLayer (builds #203/#206/#211
+// proved that), and writing PAC-signed GOT slots crashes when the signing
+// discriminator is wrong (build #205). The one path every SwiftUI Text must
+// take is CoreText typesetting: layout and drawing both build CTLine /
+// CTTypesetter / CTFramesetter from an attributed string. Interposing those
+// four creators (dyld handles the binding, no GOT writes, no PAC) rewrites
+// the string before layout, so the sheet lays out and draws in Chinese
+// directly -- no overlay. Calls from this image stay bound to the originals.
+static NSMutableDictionary<NSString *, id> *STCTCache;
+static NSLock *STCTCacheLock;
+static BOOL STCTReadyCached = NO;
+
+static NSAttributedString *STCTTranslated(CFAttributedStringRef value) {
+    if (!value) return nil;
+    if (!STCTReadyCached) {
+        if (!STTranslationReady()) return nil;
+        STCTReadyCached = YES; // process restart enters SideStore; stays YES
+    }
+    NSAttributedString *attributed = (__bridge NSAttributedString *)value;
+    NSString *string = attributed.string;
+    NSUInteger length = string.length;
+    // Cheap prefilter: sheet/UI strings are short ASCII. Long guide text is
+    // handled by the online channel, not here. This keeps the per-line cost
+    // to a length + first-character check for almost every call.
+    if (length < 2 || length > 160) return nil;
+    unichar first = [string characterAtIndex:0];
+    BOOL asciiStart = (first >= 'A' && first <= 'Z') ||
+                      (first >= 'a' && first <= 'z') ||
+                      (first >= '0' && first <= '9');
+    if (!asciiStart) return nil;
+
+    static dispatch_once_t once;
+    dispatch_once(&once, ^{
+        STCTCache = [NSMutableDictionary dictionary];
+        STCTCacheLock = [NSLock new];
+    });
+    [STCTCacheLock lock];
+    id cached = STCTCache[string];
+    [STCTCacheLock unlock];
+    if (cached == NSNull.null) return nil;
+    if (cached) {
+        // Rebuild with this call's attributes (font/color may differ).
+        NSDictionary *attributes = [attributed attributesAtIndex:0 effectiveRange:NULL];
+        return [[NSAttributedString alloc] initWithString:cached attributes:attributes];
+    }
+    NSAttributedString *translated = STTranslatedAttributed(attributed);
+    BOOL changed = translated && ![translated.string isEqualToString:string];
+    [STCTCacheLock lock];
+    if (STCTCache.count > 512) [STCTCache removeAllObjects];
+    STCTCache[string] = changed ? (id)translated.string : (id)NSNull.null;
+    [STCTCacheLock unlock];
+    return changed ? translated : nil;
+}
+
+typedef CTLineRef (*STCTLineFunction)(CFAttributedStringRef);
+static CTLineRef STCTLineCreate(CFAttributedStringRef string) {
+    NSAttributedString *translated = STCTTranslated(string);
+    return CTLineCreateWithAttributedString(
+        translated ? (__bridge CFAttributedStringRef)translated : string);
+}
+__attribute__((used, section("__DATA,__interpose")))
+static const struct { STCTLineFunction replacement; STCTLineFunction original; }
+STCTLineInterpose = { STCTLineCreate, CTLineCreateWithAttributedString };
+
+typedef CTTypesetterRef (*STCTTypesetterFunction)(CFAttributedStringRef);
+static CTTypesetterRef STCTTypesetterCreate(CFAttributedStringRef string) {
+    NSAttributedString *translated = STCTTranslated(string);
+    return CTTypesetterCreateWithAttributedString(
+        translated ? (__bridge CFAttributedStringRef)translated : string);
+}
+__attribute__((used, section("__DATA,__interpose")))
+static const struct { STCTTypesetterFunction replacement; STCTTypesetterFunction original; }
+STCTTypesetterInterpose = { STCTTypesetterCreate, CTTypesetterCreateWithAttributedString };
+
+typedef CTTypesetterRef (*STCTTypesetterOptionsFunction)(CFAttributedStringRef, CFDictionaryRef);
+static CTTypesetterRef STCTTypesetterCreateWithOptions(CFAttributedStringRef string,
+                                                         CFDictionaryRef options) {
+    NSAttributedString *translated = STCTTranslated(string);
+    return CTTypesetterCreateWithAttributedStringAndOptions(
+        translated ? (__bridge CFAttributedStringRef)translated : string, options);
+}
+__attribute__((used, section("__DATA,__interpose")))
+static const struct { STCTTypesetterOptionsFunction replacement; STCTTypesetterOptionsFunction original; }
+STCTTypesetterOptionsInterpose = { STCTTypesetterCreateWithOptions,
+                                   CTTypesetterCreateWithAttributedStringAndOptions };
+
+typedef CTFramesetterRef (*STCTFramesetterFunction)(CFAttributedStringRef);
+static CTFramesetterRef STCTFramesetterCreate(CFAttributedStringRef string) {
+    NSAttributedString *translated = STCTTranslated(string);
+    return CTFramesetterCreateWithAttributedString(
+        translated ? (__bridge CFAttributedStringRef)translated : string);
+}
+__attribute__((used, section("__DATA,__interpose")))
+static const struct { STCTFramesetterFunction replacement; STCTFramesetterFunction original; }
+STCTFramesetterInterpose = { STCTFramesetterCreate, CTFramesetterCreateWithAttributedString };
 
 typedef NSString *(*STLocalizedMethod)(id,SEL,NSString *,NSString *,NSString *);
 static STLocalizedMethod STOriginalLocalized = NULL;
