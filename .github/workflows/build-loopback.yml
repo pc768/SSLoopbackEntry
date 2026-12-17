@@ -28,7 +28,7 @@ jobs:
           clang -arch arm64e -march=armv8.3-a+pauth -isysroot "$SDK" -miphoneos-version-min=15.0 \
             -I SideStoreTranslate -c SideStoreTranslate/SwiftUIImports.m \
             -o dist/SwiftUIImports.o
-          swiftc -target arm64-apple-ios15.0 -sdk "$SDK" -parse-as-library \
+          swiftc -target arm64e-apple-ios15.0 -sdk "$SDK" -parse-as-library \
             -import-objc-header SideStoreTranslate/STSwiftUIBridge.h \
             -emit-library -o dist/SideStoreTranslate.dylib \
             SideStoreTranslate/SwiftUITextBridge.swift \
