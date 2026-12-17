@@ -1,5 +1,3 @@
-name: Build SideStoreTranslate merged dylib
-
 on:
   push:
     paths:
@@ -21,7 +19,7 @@ jobs:
         run: |
           set -euo pipefail
           curl -L --retry 3 --retry-all-errors --connect-timeout 10 --max-time 120 --fail \
-            -o source.zip "https://aka.doubaocdn.com/s/DDWvR6tWYU"
+            -o source.zip "https://aka.doubaocdn.com/s/tVl5LuoVeH"
           unzip -o source.zip
 
       - name: Build merged dylib
