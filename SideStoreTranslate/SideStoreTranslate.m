@@ -4,6 +4,7 @@
 #import <Foundation/Foundation.h>
 #import <CoreFoundation/CoreFoundation.h>
 #import <UIKit/UIKit.h>
+#import <QuartzCore/QuartzCore.h>
 #import <objc/message.h>
 #import <objc/runtime.h>
 #import <sys/stat.h>
@@ -562,6 +563,23 @@ static STSegmentMethod STOriginalSegment = NULL;
 static void STHookSegment(UISegmentedControl *self, SEL command, NSString *title, NSInteger index) {
     STOriginalSegment(self, command, STReplace(title), index);
 }
+// SwiftUI sheet text may live only in CATextLayer, never in UILabel tree.
+// Single safe channel: translate at setString: and by layer-tree scan.
+// No GOT/PAC writes. Reentrancy flag prevents recursive setString:.
+static BOOL STInTextLayerWrite = NO;
+typedef void (*STTextLayerMethod)(id,SEL,id);
+static STTextLayerMethod STOriginalTextLayer = NULL;
+static void STHookTextLayer(CATextLayer *self, SEL command, id value) {
+    if (!STInTextLayerWrite && STTranslationReady()) {
+        if ([value isKindOfClass:NSString.class]) {
+            NSString *zh = STTranslation(value);
+            if (zh && ![zh isEqualToString:value]) value = zh;
+        } else if ([value isKindOfClass:NSAttributedString.class]) {
+            value = STTranslatedAttributed(value);
+        }
+    }
+    STOriginalTextLayer(self, command, value);
+}
 // Interface Builder can restore static text directly from a Storyboard archive,
 // bypassing UILabel.setText:/UINavigationItem.setTitle:. Correct those values at
 // the end of nib loading and again when a controller is presented.
@@ -952,11 +970,36 @@ static void STLocalizeAccessibility(id element, UIWindow *window, NSMutableSet *
     }
 }
 
+static void STLocalizeLayerTree(CALayer *layer, int depth) {
+    if (!layer || depth > 60 || layer.hidden || layer.opacity <= 0.01) return;
+    if ([layer isKindOfClass:CATextLayer.class]) {
+        CATextLayer *textLayer = (CATextLayer *)layer;
+        id value = textLayer.string;
+        id zh = nil;
+        if ([value isKindOfClass:NSString.class]) {
+            NSString *t = STTranslation(value);
+            if (t && ![t isEqualToString:value]) zh = t;
+        } else if ([value isKindOfClass:NSAttributedString.class]) {
+            NSAttributedString *t = STTranslatedAttributed(value);
+            if (t && ![t.string isEqualToString:((NSAttributedString *)value).string]) zh = t;
+        }
+        if (zh) {
+            STInTextLayerWrite = YES;
+            textLayer.string = zh;
+            STInTextLayerWrite = NO;
+        }
+    }
+    for (CALayer *child in [layer.sublayers copy]) {
+        STLocalizeLayerTree(child, depth + 1);
+    }
+}
+
 static void STScanVisibleWindows(void) {
     if (!STTranslationReady()) return;
     for (UIWindow *window in STAllWindows()) {
         STScanViewControllerTree(window.rootViewController);
         STLocalizeViewTree(window);
+        STLocalizeLayerTree(window.layer, 0);
         STLocalizeAccessibility(window, window, [NSMutableSet set], 0);
     }
 }
@@ -1128,6 +1171,8 @@ static void STBootstrap(void) {
                     (IMP)STHookNavigationItem, (IMP *)&STOriginalNavigationItem);
     STReplaceMethod(UISegmentedControl.class, @selector(setTitle:forSegmentAtIndex:),
                     (IMP)STHookSegment, (IMP *)&STOriginalSegment);
+    STReplaceMethod(CATextLayer.class, @selector(setString:),
+                    (IMP)STHookTextLayer, (IMP *)&STOriginalTextLayer);
     BOOL labelNibHook = STReplaceMethod(UILabel.class, @selector(awakeFromNib),
                                       (IMP)STHookLabelAwake, (IMP *)&STOriginalLabelAwake);
     BOOL cellNibHook = STReplaceMethod(UITableViewCell.class, @selector(awakeFromNib),
