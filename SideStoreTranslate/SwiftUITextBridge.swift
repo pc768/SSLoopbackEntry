@@ -24,6 +24,15 @@ public func stKeyLiteral(_ content: __owned String) -> LocalizedStringKey {
     LocalizedStringKey(stringLiteral: STSwiftUITranslation(content) ?? content)
 }
 
+// Interpolated keys ("Install: \(name)") never call stringLiteral; their
+// literal parts arrive through appendLiteral. Translate known prefixes
+// ("Install: " -> "安装：") and full sheet strings here.
+@_silgen_name("STSwiftUIAppendLiteral")
+public func stAppendLiteral(_ interpolation: inout LocalizedStringKey.StringInterpolation,
+                            _ literal: __owned String) {
+    interpolation.appendLiteral(STSwiftUITranslation(literal) ?? literal)
+}
+
 @_silgen_name("STSwiftUIKeyValue")
 public func stKeyValue(_ content: __owned String) -> LocalizedStringKey {
     LocalizedStringKey(STSwiftUITranslation(content) ?? content)
