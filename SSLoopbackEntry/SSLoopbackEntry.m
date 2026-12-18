@@ -2492,12 +2492,11 @@ static const CGFloat kSSLEProjectRowsBottomPad = 24;
 
 - (void)ensureProjectRowsIn:(UIWindow *)key
                     markers:(NSArray<NSString *> *)markers {
-    // 3.8.15: direct window injection on the settings page. The
-    // credits-anchored scroll placement left a blank area under the
-    // new launch chain (anchor/lazy SwiftUI cells never resolved),
-    // while the floating button proves this handler runs on the
-    // settings page. Pin the rows above the tab bar instead; they
-    // are removed by maintainProjectRowsIn: on any other page.
+    // Rows live inside the settings scroll content (bottom, after
+    // the credits card) and scroll with the page -- never pinned
+    // to the window over the content.
+    UIScrollView *scroll = [self settingsScrollViewIn:key markers:markers];
+    if (!scroll) return;
     UIView *container = [key viewWithTag:0x53534C47];
     if (!container) {
         container = [[UIView alloc] initWithFrame:CGRectZero];
@@ -2551,29 +2550,44 @@ static const CGFloat kSSLEProjectRowsBottomPad = 24;
                 forControlEvents:UIControlEventTouchUpInside];
             [container addSubview:row];
         }
-        [key addSubview:container];
     }
-    CGFloat width = key.bounds.size.width - 32;
-    CGFloat bottomInset = key.safeAreaInsets.bottom + 92;
-    container.frame = CGRectMake(16,
-        key.bounds.size.height - bottomInset - kSSLEProjectRowsHeight,
-        width, kSSLEProjectRowsHeight);
-    container.layer.zPosition = 9998;
+    if (container.superview != scroll) {
+        [container removeFromSuperview];
+        [scroll addSubview:container];
+        ssleProjectRowsBaseHeight = 0;
+        ssleProjectRowsAppliedExtended = 0;
+    }
+    ssleProjectRowsScroll = scroll;
+    CGFloat width = scroll.bounds.size.width - 32;
+    CGFloat contentH = scroll.contentSize.height;
+    CGFloat base;
+    if (ssleProjectRowsAppliedExtended > 0 &&
+        fabs(contentH - ssleProjectRowsAppliedExtended) <= 1)
+        base = ssleProjectRowsBaseHeight;
+    else
+        base = contentH;
+    if (base < scroll.bounds.size.height) base = scroll.bounds.size.height;
+    CGFloat y = base + kSSLEProjectRowsTopPad;
+    container.frame = CGRectMake(16, y, width, kSSLEProjectRowsHeight);
+    container.layer.zPosition = 0;
+    container.userInteractionEnabled = !ssleProjectPopupRef;
     [self layoutProjectRows:container width:width];
+    container.frame = CGRectMake(16, y, width, kSSLEProjectRowsHeight);
+    CGFloat extended = y + kSSLEProjectRowsHeight + kSSLEProjectRowsBottomPad;
+    if (fabs(scroll.contentSize.height - extended) > 1) {
+        CGSize cs = scroll.contentSize;
+        cs.height = extended;
+        scroll.contentSize = cs;
+    }
+    ssleProjectRowsBaseHeight = base;
+    ssleProjectRowsAppliedExtended = extended;
+    if (scroll.subviews.lastObject != container)
+        [scroll bringSubviewToFront:container];
     UIView *btn = [key viewWithTag:0x53534C45];
+    btn.userInteractionEnabled = !ssleProjectPopupRef;
     if (ssleProjectPopupRef) {
-        // Popup must stay topmost and tappable: rows/button sit
-        // under it and must not intercept its buttons' touches.
-        container.userInteractionEnabled = NO;
-        btn.userInteractionEnabled = NO;
         ssleProjectPopupRef.layer.zPosition = 20000;
         [key bringSubviewToFront:ssleProjectPopupRef];
-    } else {
-        container.userInteractionEnabled = YES;
-        btn.userInteractionEnabled = YES;
-        if (key.subviews.lastObject != container)
-            [key bringSubviewToFront:container];
-        if (btn) [key bringSubviewToFront:btn];
     }
 }
 
@@ -2683,7 +2697,7 @@ static const CGFloat kSSLEProjectRowsBottomPad = 24;
     }
     if (!container) return;
     UIView *scroll = container.superview;
-    BOOL alive = scroll == key;
+    BOOL alive = scroll != nil && scroll != key;
     if (alive) {
         for (UIView *v = scroll; v; v = v.superview) {
             if (v.hidden || v.alpha <= 0.01) { alive = NO; break; }
@@ -2703,7 +2717,8 @@ static const CGFloat kSSLEProjectRowsBottomPad = 24;
     // is back, or if our own popup is covering the page.
     // 3.8.15: rows are window-pinned; keep them while no other
     // page is positively detected (markers may scroll off-screen).
-    BOOL stillSettings = YES;
+    BOOL stillSettings = ssleProjectPopupRef != nil ||
+        [self creditsAnchorChildInScroll:(UIScrollView *)scroll] != nil;
     if (!stillSettings) {
         for (NSString *m in markers) {
             if ([self findMarkerView:scroll markers:@[m] depth:0]) {
