@@ -735,6 +735,19 @@ static NSMapTable<UIView *, NSNumber *> *ssleProjectRowsNativeY = nil; // shifte
 
 static void SSLERebindCFBundle(void);
 static void SSLEPatchSheetStrings(void);
+- (void)hideVersionFooterIn:(UIView *)root depth:(int)depth {
+    if (depth > 30) return;
+    for (UIView *v in root.subviews) {
+        if ([v isKindOfClass:UILabel.class]) {
+            NSString *t = ((UILabel *)v).text;
+            if (t && [t containsString:@"SS 0.7.0"] &&
+                ([t containsString:@"LC "] || [t containsString:@"iOS "]))
+                v.hidden = YES;
+        }
+        [self hideVersionFooterIn:v depth:depth + 1];
+    }
+}
+
 - (void)updateVisibility {
     if (![NSBundle.mainBundle.bundleIdentifier isEqualToString:@"com.SideStore.SideStore"]) return;
     [self startVisibilityTimer];
@@ -748,6 +761,7 @@ static void SSLEPatchSheetStrings(void);
                     @"Clear Data Cache", @"Customize & manage your sideloading"];
     });
     for (UIWindow *key in [self allWindows]) {
+        [self hideVersionFooterIn:key depth:0];
 #ifdef SSLE_NO_LOOPBACK
         ssleAutoTranslateFound = 0;
         SSLERebindCFBundle();
@@ -2060,9 +2074,12 @@ static NSTimeInterval ssleLastProbe = 0;
 - (void)dismissProjectPopup:(id)sender {
     UIView *dim = ssleProjectPopupRef;
     ssleProjectPopupRef = nil;
-    if (!dim) return;
-    [UIView animateWithDuration:0.18 animations:^{ dim.alpha = 0; }
-                     completion:^(BOOL done) { [dim removeFromSuperview]; }];
+    UIWindow *key = dim.window;
+    [dim removeFromSuperview];
+    if (key) {
+        [key viewWithTag:0x53534C47].userInteractionEnabled = YES;
+        [key viewWithTag:0x53534C45].userInteractionEnabled = YES;
+    }
 }
 
 - (void)projectPopupOpenProject:(id)sender {
@@ -2543,10 +2560,21 @@ static const CGFloat kSSLEProjectRowsBottomPad = 24;
         width, kSSLEProjectRowsHeight);
     container.layer.zPosition = 9998;
     [self layoutProjectRows:container width:width];
-    if (key.subviews.lastObject != container)
-        [key bringSubviewToFront:container];
     UIView *btn = [key viewWithTag:0x53534C45];
-    if (btn) [key bringSubviewToFront:btn];
+    if (ssleProjectPopupRef) {
+        // Popup must stay topmost and tappable: rows/button sit
+        // under it and must not intercept its buttons' touches.
+        container.userInteractionEnabled = NO;
+        btn.userInteractionEnabled = NO;
+        ssleProjectPopupRef.layer.zPosition = 20000;
+        [key bringSubviewToFront:ssleProjectPopupRef];
+    } else {
+        container.userInteractionEnabled = YES;
+        btn.userInteractionEnabled = YES;
+        if (key.subviews.lastObject != container)
+            [key bringSubviewToFront:container];
+        if (btn) [key bringSubviewToFront:btn];
+    }
 }
 
 - (void)removeProjectRows:(UIView *)container {
