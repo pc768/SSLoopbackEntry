@@ -2669,7 +2669,11 @@ static const CGFloat kSSLEProjectRowsBottomPad = 24;
                         @"Refresh All", @"View App IDs",
                         @"Add Source", @"Browse Sources",
                         @"Root Certificate", @"Installed Applications",
-                        @"RUN DIAGNOSTICS", @"Tap Here to Run Diagnostics"];
+                        @"RUN DIAGNOSTICS", @"Tap Here to Run Diagnostics",
+                        // Apple ID login / onboarding page:
+                        @"欢迎使用 SideStore", @"开始使用",
+                        @"个人签名", @"设备配对",
+                        @"Welcome to SideStore", @"Get Started"];
     });
     for (NSString *m in pageMarkers) {
         if ([self viewTree:key containsMarker:@[m] depth:0])
