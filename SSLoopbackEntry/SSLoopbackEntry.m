@@ -2475,25 +2475,14 @@ static const CGFloat kSSLEProjectRowsBottomPad = 24;
 
 - (void)ensureProjectRowsIn:(UIWindow *)key
                     markers:(NSArray<NSString *> *)markers {
+    // 3.8.15: direct window injection on the settings page. The
+    // credits-anchored scroll placement left a blank area under the
+    // new launch chain (anchor/lazy SwiftUI cells never resolved),
+    // while the floating button proves this handler runs on the
+    // settings page. Pin the rows above the tab bar instead; they
+    // are removed by maintainProjectRowsIn: on any other page.
     UIView *container = [key viewWithTag:0x53534C47];
-    UIScrollView *scroll = container
-        ? (UIScrollView *)container.superview
-        : [self settingsScrollViewIn:key markers:markers];
-    if (!scroll || ![scroll isKindOfClass:UIScrollView.class]) return;
     if (!container) {
-        // Drop any stale container left in another scroll view,
-        // restoring its shift/contentSize first.
-        if (ssleProjectRowsScroll && ssleProjectRowsScroll != scroll) {
-            UIView *stale =
-                [ssleProjectRowsScroll viewWithTag:0x53534C47];
-            if (stale) [self removeProjectRows:stale];
-        }
-        ssleProjectRowsScroll = scroll;
-        ssleProjectRowsBaseHeight = scroll.contentSize.height;
-        ssleProjectRowsAppliedExtended = 0;
-        ssleProjectRowsAnchorY = -1;
-        ssleProjectRowsShift = 0;
-        [ssleProjectRowsNativeY removeAllObjects];
         container = [[UIView alloc] initWithFrame:CGRectZero];
         container.tag = 0x53534C47;
         NSArray<NSString *> *titles = @[@"项目地址", @"QQ群 1128258859", @"打赏开发者"];
@@ -2545,9 +2534,19 @@ static const CGFloat kSSLEProjectRowsBottomPad = 24;
                 forControlEvents:UIControlEventTouchUpInside];
             [container addSubview:row];
         }
-        [scroll addSubview:container];
+        [key addSubview:container];
     }
-    [self positionProjectRows:container inScroll:scroll];
+    CGFloat width = key.bounds.size.width - 32;
+    CGFloat bottomInset = key.safeAreaInsets.bottom + 92;
+    container.frame = CGRectMake(16,
+        key.bounds.size.height - bottomInset - kSSLEProjectRowsHeight,
+        width, kSSLEProjectRowsHeight);
+    container.layer.zPosition = 9998;
+    [self layoutProjectRows:container width:width];
+    if (key.subviews.lastObject != container)
+        [key bringSubviewToFront:container];
+    UIView *btn = [key viewWithTag:0x53534C45];
+    if (btn) [key bringSubviewToFront:btn];
 }
 
 - (void)removeProjectRows:(UIView *)container {
@@ -2655,9 +2654,8 @@ static const CGFloat kSSLEProjectRowsBottomPad = 24;
         return;
     }
     if (!container) return;
-    UIScrollView *scroll = (UIScrollView *)container.superview;
-    BOOL alive = [scroll isKindOfClass:UIScrollView.class] &&
-                 scroll.window == key;
+    UIView *scroll = container.superview;
+    BOOL alive = scroll == key;
     if (alive) {
         for (UIView *v = scroll; v; v = v.superview) {
             if (v.hidden || v.alpha <= 0.01) { alive = NO; break; }
@@ -2675,8 +2673,9 @@ static const CGFloat kSSLEProjectRowsBottomPad = 24;
     // (findMarkerView is hierarchy-based, so it survives scrolling
     // off-screen until the cell is recycled), if a settings marker
     // is back, or if our own popup is covering the page.
-    BOOL stillSettings = ssleProjectPopupRef != nil ||
-        [self creditsAnchorChildInScroll:scroll] != nil;
+    // 3.8.15: rows are window-pinned; keep them while no other
+    // page is positively detected (markers may scroll off-screen).
+    BOOL stillSettings = YES;
     if (!stillSettings) {
         for (NSString *m in markers) {
             if ([self findMarkerView:scroll markers:@[m] depth:0]) {
@@ -2685,7 +2684,7 @@ static const CGFloat kSSLEProjectRowsBottomPad = 24;
             }
         }
     }
-    if (stillSettings) [self positionProjectRows:container inScroll:scroll];
+    if (stillSettings) [self ensureProjectRowsIn:key markers:markers];
     else [self removeProjectRows:container];
 }
 
@@ -2934,8 +2933,52 @@ static void SSLEInstallClassicHook(void) {
     free(classes);
 }
 
+
+static NSURLSessionConfiguration *(*orig_defaultSessionConfiguration)(id, SEL);
+static NSURLSessionConfiguration *(*orig_ephemeralSessionConfiguration)(id, SEL);
+static NSURLSessionConfiguration *SSLEGuideConfig(NSURLSessionConfiguration *cfg) {
+    NSMutableArray *classes = [NSMutableArray arrayWithObject:SSLEGuideProtocol.class];
+    for (Class c in cfg.protocolClasses ?: @[])
+        if (c != SSLEGuideProtocol.class) [classes addObject:c];
+    cfg.protocolClasses = classes;
+    return cfg;
+}
+static NSURLSessionConfiguration *hooked_defaultSessionConfiguration(id self, SEL _cmd) {
+    return SSLEGuideConfig(orig_defaultSessionConfiguration(self, _cmd));
+}
+static NSURLSessionConfiguration *hooked_ephemeralSessionConfiguration(id self, SEL _cmd) {
+    return SSLEGuideConfig(orig_ephemeralSessionConfiguration(self, _cmd));
+}
+static void SSLEInstallGuideProtocolEarly(void) {
+    static dispatch_once_t once;
+    dispatch_once(&once, ^{
+        [NSURLProtocol registerClass:SSLEGuideProtocol.class];
+        Method m1 = class_getClassMethod(NSURLSessionConfiguration.class,
+            @selector(defaultSessionConfiguration));
+        if (m1) {
+            orig_defaultSessionConfiguration =
+                (void *)method_getImplementation(m1);
+            method_setImplementation(m1,
+                (IMP)hooked_defaultSessionConfiguration);
+        }
+        Method m2 = class_getClassMethod(NSURLSessionConfiguration.class,
+            @selector(ephemeralSessionConfiguration));
+        if (m2) {
+            orig_ephemeralSessionConfiguration =
+                (void *)method_getImplementation(m2);
+            method_setImplementation(m2,
+                (IMP)hooked_ephemeralSessionConfiguration);
+        }
+    });
+}
+
 __attribute__((constructor))
 static void SSLoopbackEntryInit(void) {
+    // Guide interception must be registered synchronously at load,
+    // before SideStore creates its URL session / fetches guides;
+    // the old async-main-queue registration lost that race on
+    // 3.8.15. Both variants register (loopback variant included).
+    SSLEInstallGuideProtocolEarly();
     dispatch_async(dispatch_get_main_queue(), ^{
         @autoreleasepool {
 #ifndef SSLE_NO_TRANSLATE
@@ -2957,8 +3000,8 @@ static void SSLoopbackEntryInit(void) {
             Method m = class_getInstanceMethod(UIViewController.class, @selector(viewDidAppear:));
             orig_viewDidAppear = (void *)method_getImplementation(m);
             method_setImplementation(m, (IMP)hooked_viewDidAppear);
+            SSLEInstallGuideProtocolEarly();
 #ifndef SSLE_NO_TRANSLATE
-            [NSURLProtocol registerClass:SSLEGuideProtocol.class];
             SSLEInstallFixedTextHooks(); SSLERebindCFBundle();
 #endif
             NSLog(@"[SSLoopbackEntry] loaded, useLocalVPN=%d", SSLEUseLocalVPN());
