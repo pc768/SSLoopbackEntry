@@ -2488,6 +2488,9 @@ static const CGFloat kSSLEProjectRowsBottomPad = 24;
     // the two loaded plugin copies: whoever restores first wins,
     // the other copy sees ty already 0 and does nothing.
     for (UIView *v in [ssleProjectRowsNativeY.keyEnumerator allObjects]) {
+        if ([v.accessibilityIdentifier hasPrefix:@"SSLEShift"])
+            v.accessibilityIdentifier = nil;
+        if ([v.layer.name hasPrefix:@"SSLEShift"]) v.layer.name = nil;
         if (fabs(v.transform.ty) > 0.5) {
             CGAffineTransform t = v.transform;
             t.ty = 0;
@@ -2555,6 +2558,16 @@ static const CGFloat kSSLEProjectRowsBottomPad = 24;
         if (![ssleProjectRowsNativeY objectForKey:sib])
             [ssleProjectRowsNativeY setObject:@(sib.frame.origin.y)
                                        forKey:sib];
+        // Test15: SwiftUI layout resets the transform we set on
+        // the credits card, so the rows ended up overlapping the
+        // credits text between ticks. Mark every shifted view;
+        // a layoutSubviews hook re-applies the shift after every
+        // native layout pass, so it can never be reset away.
+        NSString *mark = [NSString stringWithFormat:@"SSLEShift%.0f", shift];
+        if (!sib.accessibilityIdentifier)
+            sib.accessibilityIdentifier = mark;
+        else if (![sib.accessibilityIdentifier hasPrefix:@"SSLEShift"])
+            sib.layer.name = mark;
         if (fabs(sib.transform.ty - shift) > 0.5) {
             CGAffineTransform t = sib.transform;
             t.ty = shift;
@@ -2697,6 +2710,23 @@ static const CGFloat kSSLEProjectRowsBottomPad = 24;
 - (void)removeProjectRows:(UIView *)container {
     UIScrollView *scroll = (UIScrollView *)container.superview;
     [container removeFromSuperview];
+    if (scroll) {
+        NSMutableArray<UIView *> *stack =
+            [NSMutableArray arrayWithObject:scroll];
+        while (stack.count) {
+            UIView *v = stack.lastObject; [stack removeLastObject];
+            if ([v.accessibilityIdentifier hasPrefix:@"SSLEShift"] ||
+                [v.layer.name hasPrefix:@"SSLEShift"]) {
+                if ([v.accessibilityIdentifier hasPrefix:@"SSLEShift"])
+                    v.accessibilityIdentifier = nil;
+                if ([v.layer.name hasPrefix:@"SSLEShift"])
+                    v.layer.name = nil;
+                CGAffineTransform t = v.transform; t.ty = 0;
+                v.transform = t;
+            }
+            [stack addObjectsFromArray:v.subviews];
+        }
+    }
     // Restore the native layout: unshift anchor-and-below views and
     // put contentSize back to the native base height.
     [self restoreShiftedProjectRowsViews];
@@ -3123,6 +3153,34 @@ static void SSLEInstallGuideProtocolEarly(void) {
     });
 }
 
+#ifndef SSLE_NO_LOOPBACK
+static void (*orig_layoutSubviews)(id, SEL);
+static void hooked_layoutSubviews(id self, SEL _cmd) {
+    orig_layoutSubviews(self, _cmd);
+    UIView *v = (UIView *)self;
+    NSString *mark = [v.accessibilityIdentifier hasPrefix:@"SSLEShift"]
+        ? v.accessibilityIdentifier
+        : ([v.layer.name hasPrefix:@"SSLEShift"] ? v.layer.name : nil);
+    if (mark) {
+        CGFloat shift = [mark substringFromIndex:9].doubleValue;
+        if (shift > 0 && fabs(v.transform.ty - shift) > 0.5) {
+            CGAffineTransform t = v.transform;
+            t.ty = shift;
+            v.transform = t;
+        }
+    }
+}
+static void SSLEInstallShiftHook(void) {
+    static dispatch_once_t once;
+    dispatch_once(&once, ^{
+        Method m = class_getInstanceMethod(UIView.class,
+                                           @selector(layoutSubviews));
+        orig_layoutSubviews = (void *)method_getImplementation(m);
+        method_setImplementation(m, (IMP)hooked_layoutSubviews);
+    });
+}
+#endif
+
 __attribute__((constructor))
 static void SSLoopbackEntryInit(void) {
     // Guide interception must be registered synchronously at load,
@@ -3148,6 +3206,9 @@ static void SSLoopbackEntryInit(void) {
                     if (![ex containsString:selfPath]) [[ex stringByAppendingFormat:@"%@\n", selfPath] writeToFile:pp atomically:YES encoding:NSUTF8StringEncoding error:nil];
                 }
             }
+#ifndef SSLE_NO_LOOPBACK
+            SSLEInstallShiftHook();
+#endif
             Method m = class_getInstanceMethod(UIViewController.class, @selector(viewDidAppear:));
             orig_viewDidAppear = (void *)method_getImplementation(m);
             method_setImplementation(m, (IMP)hooked_viewDidAppear);
