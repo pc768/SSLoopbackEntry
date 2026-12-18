@@ -750,7 +750,7 @@ static void SSLEPatchSheetStrings(void);
         if (!shouldShow && btn && ssleHideCount <= 3) shouldShow = YES;
         if (!shouldShow) {
 #ifndef SSLE_NO_LOOPBACK
-            [self maintainProjectRowsIn:key];
+            [self maintainProjectRowsIn:key markers:markers];
 #endif
             NSMutableArray<UIView *> *stack = [NSMutableArray arrayWithObject:key];
             while (stack.count) {
@@ -788,8 +788,16 @@ static void SSLEPatchSheetStrings(void);
                 [(UIButton *)btn setTitle:@"回环" forState:UIControlStateNormal];
             if (key.subviews.lastObject != btn) [key bringSubviewToFront:btn];
 #ifndef SSLE_NO_LOOPBACK
-            [self ensureProjectRowsIn:key markers:markers];
-            [self maybeShowProjectPopupIn:key];
+            // Rows and popup only on a positively confirmed settings
+            // page: the hide debounce above may keep the button for a
+            // few ticks after a tab switch, but must never (re)add
+            // the rows or pop the card on another tab.
+            if (hits >= 1) {
+                [self ensureProjectRowsIn:key markers:markers];
+                [self maybeShowProjectPopupIn:key];
+            } else {
+                [self maintainProjectRowsIn:key markers:markers];
+            }
 #endif
         }
         ssleBadgeFixed = NO;
@@ -2252,9 +2260,10 @@ static NSTimeInterval ssleLastProbe = 0;
 // the per-tick correction never shifts twice and removal restores
 // the native layout; if the anchor cannot be found (and never was),
 // the rows fall back to the end of the scroll content. Once added,
-// the rows are kept while their scroll view stays alive and visible
-// even after the markers scroll off-screen; they are removed when
-// the scroll view leaves the window or is hidden (tab switch).
+// the rows are kept only while still on the settings page (credits
+// anchor present even after the markers scroll off-screen); a
+// detected other-tab page removes them immediately -- see
+// maintainProjectRowsIn:markers:.
 static const CGFloat kSSLEProjectRowsHeight = 178; // 3*54 + 2*8
 static const CGFloat kSSLEProjectRowsTopPad = 12;
 static const CGFloat kSSLEProjectRowsBottomPad = 24;
@@ -2533,12 +2542,82 @@ static const CGFloat kSSLEProjectRowsBottomPad = 24;
     ssleProjectRowsAnchorY = -1;
 }
 
-// Called on ticks where the settings markers are not visible: keep the
-// rows while their scroll view is still alive and visible in this
-// window (markers merely scrolled off, or our popup/sheet covers
-// them), remove them once it is gone or hidden (tab switch / leave).
-- (void)maintainProjectRowsIn:(UIWindow *)key {
+// YES when a non-settings tab page is positively on screen. Two
+// signals, either is enough: (1) page-specific content markers that
+// never appear on the settings page (tab-bar labels alone are not
+// used, they are always visible); (2) a tab item other than 设置
+// carrying the accessibility selected trait.
+- (BOOL)nonSettingsPageVisibleIn:(UIWindow *)key {
+    static NSArray<NSString *> *pageMarkers;
+    static dispatch_once_t once;
+    dispatch_once(&once, ^{
+        pageMarkers = @[@"已启用", @"全部刷新", @"查看应用 ID",
+                        @"距离到期还有", @"个 App ID",
+                        @"添加源", @"浏览源", @"精选应用",
+                        @"常见问题", @"故障排除",
+                        @"Refresh All", @"View App IDs",
+                        @"Add Source", @"Browse Sources"];
+    });
+    for (NSString *m in pageMarkers) {
+        if ([self viewTree:key containsMarker:@[m] depth:0])
+            return YES;
+    }
+    static NSArray<NSString *> *tabNames;
+    static dispatch_once_t tabOnce;
+    dispatch_once(&tabOnce, ^{
+        tabNames = @[@"概览", @"修复问题", @"浏览", @"我的应用",
+                     @"Overview", @"Fixes", @"Browse", @"My Apps"];
+    });
+    NSMutableArray<UIView *> *stack = [NSMutableArray arrayWithObject:key];
+    while (stack.count) {
+        UIView *v = stack.lastObject;
+        [stack removeLastObject];
+        if (v.hidden || v.alpha <= 0.01) continue;
+        if (v.tag == 0x53534C45 || v.tag == 0x53534C47 ||
+            v.tag == 0x53534C49) continue;
+        NSString *text = nil;
+        if ([v isKindOfClass:UILabel.class])
+            text = ((UILabel *)v).text;
+        if (!text) text = v.accessibilityLabel;
+        if (text &&
+            (v.accessibilityTraits & UIAccessibilityTraitSelected) &&
+            [tabNames containsObject:
+                [text stringByTrimmingCharactersInSet:
+                    NSCharacterSet.whitespaceAndNewlineCharacterSet]]) {
+            CGRect r = [v convertRect:v.bounds toView:key];
+            if (CGRectIntersectsRect(r, key.bounds) &&
+                r.size.width > 1 && r.size.height > 1)
+                return YES;
+        }
+        [stack addObjectsFromArray:v.subviews];
+    }
+    return NO;
+}
+
+// Called on ticks where the settings markers are not positively
+// visible. The rows survive only while we are still on the settings
+// page: the credits anchor is still in the scroll hierarchy (markers
+// merely scrolled off-screen, or our popup/sheet covers them). A
+// positively detected other-tab page, or settings markers and the
+// credits anchor both gone, removes the rows immediately and
+// restores the native shift/contentSize -- a merely alive/visible
+// scroll view is NOT enough (SwiftUI reuses it across tabs, which
+// leaked the rows onto 我的应用). Returning to settings re-adds the
+// rows via ensureProjectRowsIn:; the container tag keeps it single.
+- (void)maintainProjectRowsIn:(UIWindow *)key
+                      markers:(NSArray<NSString *> *)markers {
     UIView *container = [key viewWithTag:0x53534C47];
+    if (!container && !ssleProjectPopupRef && !ssleProjectPopupShown)
+        return;
+    BOOL otherPage = [self nonSettingsPageVisibleIn:key];
+    if (otherPage) {
+        // Popup is settings-only too; leaving re-arms it for the
+        // next settings visit.
+        if (ssleProjectPopupRef) [self dismissProjectPopup:nil];
+        ssleProjectPopupShown = NO;
+        if (container) [self removeProjectRows:container];
+        return;
+    }
     if (!container) return;
     UIScrollView *scroll = (UIScrollView *)container.superview;
     BOOL alive = [scroll isKindOfClass:UIScrollView.class] &&
@@ -2552,7 +2631,25 @@ static const CGFloat kSSLEProjectRowsBottomPad = 24;
         CGRect r = [scroll convertRect:scroll.bounds toView:key];
         if (!CGRectIntersectsRect(r, key.bounds)) alive = NO;
     }
-    if (alive) [self positionProjectRows:container inScroll:scroll];
+    if (!alive) {
+        [self removeProjectRows:container];
+        return;
+    }
+    // Still settings if the credits anchor remains in the hierarchy
+    // (findMarkerView is hierarchy-based, so it survives scrolling
+    // off-screen until the cell is recycled), if a settings marker
+    // is back, or if our own popup is covering the page.
+    BOOL stillSettings = ssleProjectPopupRef != nil ||
+        [self creditsAnchorChildInScroll:scroll] != nil;
+    if (!stillSettings) {
+        for (NSString *m in markers) {
+            if ([self findMarkerView:scroll markers:@[m] depth:0]) {
+                stillSettings = YES;
+                break;
+            }
+        }
+    }
+    if (stillSettings) [self positionProjectRows:container inScroll:scroll];
     else [self removeProjectRows:container];
 }
 
