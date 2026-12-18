@@ -2483,13 +2483,15 @@ static const CGFloat kSSLEProjectRowsBottomPad = 24;
 // Undo the anchor shift: every recorded view goes back to its native
 // origin.y and the records are dropped.
 - (void)restoreShiftedProjectRowsViews {
+    // Test14: shift is a transform, not a frame move, so restoring
+    // is just removing the translation we added. Idempotent across
+    // the two loaded plugin copies: whoever restores first wins,
+    // the other copy sees ty already 0 and does nothing.
     for (UIView *v in [ssleProjectRowsNativeY.keyEnumerator allObjects]) {
-        NSNumber *native = [ssleProjectRowsNativeY objectForKey:v];
-        if (native && fabs(v.frame.origin.y -
-                           (native.doubleValue + ssleProjectRowsShift)) <= 1) {
-            CGRect f = v.frame;
-            f.origin.y = native.doubleValue;
-            v.frame = f;
+        if (fabs(v.transform.ty) > 0.5) {
+            CGAffineTransform t = v.transform;
+            t.ty = 0;
+            v.transform = t;
         }
     }
     [ssleProjectRowsNativeY removeAllObjects];
@@ -2512,15 +2514,16 @@ static const CGFloat kSSLEProjectRowsBottomPad = 24;
 
 - (void)positionProjectRows:(UIView *)container
                    inScroll:(UIScrollView *)scroll {
-    // Test13: anchor the rows directly above the credits card.
-    // Test12 appended at a base height captured at creation, but
-    // the SwiftUI content had not reached full height yet, so the
-    // rows landed mid-page overlapping 证书管理 etc. Now: find
-    // the credits card (highest ancestor of the credits title
-    // that is still card-sized), shift it and everything below it
-    // in its superview down by the rows height, and put the rows
-    // in the gap. If the credits card is not in the hierarchy
-    // yet, hide the rows instead of guessing a position.
+    // Test14: fully idempotent positioning. Two copies of this
+    // plugin can be loaded at once (app-layer + nested), each with
+    // its own statics and timer; test13's frame-shift + statics
+    // based contentSize extension compounded across copies and
+    // across ticks (duplicate rows, infinite scroll, jumping).
+    // Now: shift via transform (frame stays native, setting the
+    // same ty twice is a no-op), rows Y derived from the native
+    // credits frame, and contentSize computed deterministically
+    // from native sibling bottoms -- never from the current
+    // contentSize, so it cannot inflate.
     UIView *marker = [self creditsMarkerViewInScroll:scroll];
     if (!marker) {
         if (!container.hidden) container.hidden = YES;
@@ -2543,57 +2546,72 @@ static const CGFloat kSSLEProjectRowsBottomPad = 24;
         ssleProjectRowsNativeY = [NSMapTable weakToStrongObjectsMapTable];
     CGFloat shift = kSSLEProjectRowsTopPad + kSSLEProjectRowsHeight + 12;
     ssleProjectRowsShift = shift;
-    CGFloat cardNativeY = [self nativeYOfProjectRowsView:card];
-    // Shift the credits card and every sibling at or below it.
+    CGFloat cardNativeY = card.frame.origin.y;
+    CGFloat nativeBottom = cardNativeY;
     for (UIView *sib in parent.subviews) {
         if (sib == container || [self isScrollIndicatorView:sib]) continue;
-        CGFloat nativeY = [self nativeYOfProjectRowsView:sib];
-        if (nativeY < cardNativeY - 1) continue;
+        if (sib.frame.origin.y < cardNativeY - 1) continue;
+        if (sib.bounds.size.height > 1000) continue;
         if (![ssleProjectRowsNativeY objectForKey:sib])
-            [ssleProjectRowsNativeY setObject:@(nativeY) forKey:sib];
-        CGFloat targetY = nativeY + shift;
-        if (fabs(sib.frame.origin.y - targetY) > 1) {
-            CGRect sf = sib.frame;
-            sf.origin.y = targetY;
-            sib.frame = sf;
+            [ssleProjectRowsNativeY setObject:@(sib.frame.origin.y)
+                                       forKey:sib];
+        if (fabs(sib.transform.ty - shift) > 0.5) {
+            CGAffineTransform t = sib.transform;
+            t.ty = shift;
+            sib.transform = t;
         }
+        nativeBottom = MAX(nativeBottom, CGRectGetMaxY(sib.frame));
     }
-    // Rows occupy the gap above the (shifted) credits card, in
-    // scroll-content coordinates.
     CGPoint topInScroll = [parent convertPoint:CGPointMake(0, cardNativeY)
                                         toView:scroll];
     CGFloat width = scroll.bounds.size.width - 32;
     CGRect f = CGRectMake(16, topInScroll.y + kSSLEProjectRowsTopPad,
                           width, kSSLEProjectRowsHeight);
-    if (!CGRectEqualToRect(container.frame, f)) {
+    if (fabs(container.frame.origin.x - f.origin.x) > 0.5 ||
+        fabs(container.frame.origin.y - f.origin.y) > 0.5 ||
+        fabs(container.frame.size.width - f.size.width) > 0.5 ||
+        fabs(container.frame.size.height - f.size.height) > 0.5) {
         container.frame = f;
         [self layoutProjectRows:container width:width];
     }
     if (container.layer.zPosition != 9999) container.layer.zPosition = 9999;
-    // Extend contentSize by the shift over the native height.
-    // Native height is whatever SwiftUI last set that is not our
-    // own extension; never re-derive base from the extended size.
-    if (fabs(scroll.contentSize.height -
-             ssleProjectRowsAppliedExtended) > 1 &&
-        scroll.contentSize.height > 0)
-        ssleProjectRowsBaseHeight = scroll.contentSize.height;
-    if (ssleProjectRowsBaseHeight <= 0)
-        ssleProjectRowsBaseHeight = scroll.contentSize.height;
-    CGFloat extended = ssleProjectRowsBaseHeight + shift;
-    if (fabs(scroll.contentSize.height - extended) > 1) {
+    // Deterministic content height: native bottom of the shifted
+    // block + shift + pad, in scroll coordinates. Both plugin
+    // copies compute the same value; SwiftUI resetting it to the
+    // native height just gets corrected back to the same target.
+    CGPoint bottomInScroll = [parent convertPoint:CGPointMake(0, nativeBottom)
+                                           toView:scroll];
+    CGFloat extended = bottomInScroll.y + shift + kSSLEProjectRowsBottomPad;
+    if (fabs(scroll.contentSize.height - extended) > 0.5) {
         CGSize cs = scroll.contentSize;
         cs.height = extended;
         if (cs.width <= 0) cs.width = scroll.bounds.size.width;
         scroll.contentSize = cs;
     }
     ssleProjectRowsAppliedExtended = extended;
-    if (scroll.subviews.lastObject != container)
-        [scroll bringSubviewToFront:container];
+    ssleProjectRowsBaseHeight = extended - shift;
 }
 
 - (void)ensureProjectRowsIn:(UIWindow *)key
                     markers:(NSArray<NSString *> *)markers {
-    UIView *container = [key viewWithTag:0x53534C47];
+    // Test14: exactly one rows container in the window. Two loaded
+    // plugin copies (or a SwiftUI hierarchy rebuild) could leave
+    // two tag-matching containers showing two sets of rows; keep
+    // the first, drop the rest outright.
+    UIView *container = nil;
+    {
+        NSMutableArray<UIView *> *stack =
+            [NSMutableArray arrayWithObject:key];
+        while (stack.count) {
+            UIView *v = stack.lastObject; [stack removeLastObject];
+            for (UIView *sub in [v.subviews copy]) {
+                if (sub.tag == 0x53534C47) {
+                    if (!container) container = sub;
+                    else [sub removeFromSuperview];
+                } else [stack addObject:sub];
+            }
+        }
+    }
     UIScrollView *scroll = container
         ? (UIScrollView *)container.superview
         : (ssleSettingsScroll.window == key ? ssleSettingsScroll
