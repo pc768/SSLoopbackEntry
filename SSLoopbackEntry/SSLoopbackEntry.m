@@ -704,6 +704,10 @@ static int ssleSettingsMissTicks = 0;     // consecutive ticks with no settings 
 static __weak UIView *ssleProjectPopupRef = nil;
 static __weak UIScrollView *ssleProjectRowsScroll = nil;
 static CGFloat ssleProjectRowsBaseHeight = 0; // native content height, without our rows
+static CGFloat ssleProjectRowsAppliedExtended = 0; // contentSize height we last set
+static CGFloat ssleProjectRowsAnchorY = -1; // native top of credits anchor, -1 = none yet
+static CGFloat ssleProjectRowsShift = 0;    // shift currently applied below anchor
+static NSMapTable<UIView *, NSNumber *> *ssleProjectRowsNativeY = nil; // shifted view -> native origin.y
 #endif
 
 static void SSLERebindCFBundle(void);
@@ -2238,14 +2242,18 @@ static NSTimeInterval ssleLastProbe = 0;
     }];
 }
 
-// --- Project / QQ / donate rows at the end of the settings scroll ---
+// --- Project / QQ / donate rows above the credits card ---
 // Same gating as the popup (loopback variant only, SideStore settings
-// markers). The rows live inside the settings scroll view so they sit
-// after the native content; contentSize is extended by exactly the
-// container height plus padding and restored on removal. Once added,
+// markers). The rows live inside the settings scroll view, anchored
+// above the credits card (鸣谢与特别感谢 / Credits): the anchor cell
+// and every native subview at or below it are shifted down by the
+// container height plus a gap, and contentSize is extended by the
+// same amount. Each shifted view's native origin.y is recorded so
+// the per-tick correction never shifts twice and removal restores
+// the native layout; if the anchor cannot be found (and never was),
+// the rows fall back to the end of the scroll content. Once added,
 // the rows are kept while their scroll view stays alive and visible
-// even after the markers scroll off-screen (otherwise scrolling to
-// the bottom to tap them would remove them); they are removed when
+// even after the markers scroll off-screen; they are removed when
 // the scroll view leaves the window or is hidden (tab switch).
 static const CGFloat kSSLEProjectRowsHeight = 178; // 3*54 + 2*8
 static const CGFloat kSSLEProjectRowsTopPad = 12;
@@ -2302,28 +2310,129 @@ static const CGFloat kSSLEProjectRowsBottomPad = 24;
     }
 }
 
+// Direct child of the scroll view that contains the credits title,
+// or nil if the credits card is not in the hierarchy right now.
+- (UIView *)creditsAnchorChildInScroll:(UIScrollView *)scroll {
+    static NSArray<NSString *> *creditsMarkers;
+    static dispatch_once_t once;
+    dispatch_once(&once, ^{
+        creditsMarkers = @[@"鸣谢与特别感谢", @"Credits",
+                           @"Acknowledgements", @"Acknowledgments",
+                           @"Special Thanks"];
+    });
+    UIView *marker = [self findMarkerView:scroll
+                                  markers:creditsMarkers depth:0];
+    if (!marker || marker == scroll) return nil;
+    UIView *child = marker;
+    while (child.superview && child.superview != scroll)
+        child = child.superview;
+    return (child.superview == scroll) ? child : nil;
+}
+
+- (BOOL)isScrollIndicatorView:(UIView *)v {
+    return [NSStringFromClass(v.class)
+        containsString:@"ScrollIndicator"];
+}
+
+// Native (unshifted) origin.y of a direct scroll subview. If layout
+// moved the view since we recorded it (frame matches neither the
+// recorded native Y nor native+shift), the current frame is the new
+// native position and the record is updated.
+- (CGFloat)nativeYOfProjectRowsView:(UIView *)v {
+    NSNumber *recorded = [ssleProjectRowsNativeY objectForKey:v];
+    CGFloat cur = v.frame.origin.y;
+    if (!recorded) return cur;
+    CGFloat native = recorded.doubleValue;
+    if (fabs(cur - native) <= 1 ||
+        fabs(cur - (native + ssleProjectRowsShift)) <= 1)
+        return native;
+    [ssleProjectRowsNativeY setObject:@(cur) forKey:v];
+    return cur;
+}
+
+// Undo the anchor shift: every recorded view goes back to its native
+// origin.y and the records are dropped.
+- (void)restoreShiftedProjectRowsViews {
+    for (UIView *v in [ssleProjectRowsNativeY.keyEnumerator allObjects]) {
+        NSNumber *native = [ssleProjectRowsNativeY objectForKey:v];
+        if (native && fabs(v.frame.origin.y -
+                           (native.doubleValue + ssleProjectRowsShift)) <= 1) {
+            CGRect f = v.frame;
+            f.origin.y = native.doubleValue;
+            v.frame = f;
+        }
+    }
+    [ssleProjectRowsNativeY removeAllObjects];
+    ssleProjectRowsShift = 0;
+}
+
 - (void)positionProjectRows:(UIView *)container
                    inScroll:(UIScrollView *)scroll {
-    CGFloat extended = ssleProjectRowsBaseHeight + kSSLEProjectRowsTopPad +
-                       kSSLEProjectRowsHeight + kSSLEProjectRowsBottomPad;
-    // If the native content grew/shrank (diagnostics expanding, SwiftUI
-    // relayout resetting contentSize), re-derive the base height. Our
-    // own extension is recognizable by the exact extended height.
-    if (fabs(scroll.contentSize.height - extended) > 1 &&
-        scroll.contentSize.height > 0) {
+    if (!ssleProjectRowsNativeY)
+        ssleProjectRowsNativeY =
+            [NSMapTable weakToStrongObjectsMapTable];
+    // Re-derive the native base height when contentSize is not the
+    // extended height we last applied (native content grew/shrank, or
+    // SwiftUI relayout reset it). Recognizing our own extension by its
+    // exact height keeps mode switches from inflating the base.
+    if (scroll.contentSize.height > 0 &&
+        fabs(scroll.contentSize.height -
+             ssleProjectRowsAppliedExtended) > 1) {
         ssleProjectRowsBaseHeight = scroll.contentSize.height;
+    }
+
+    UIView *anchor = [self creditsAnchorChildInScroll:scroll];
+    if (anchor) {
+        ssleProjectRowsAnchorY = [self nativeYOfProjectRowsView:anchor];
+    }
+    CGFloat extended;
+    if (ssleProjectRowsAnchorY >= 0) {
+        // Anchored: container where the credits card natively sits,
+        // anchor and everything at/below it shifted down past it.
+        CGFloat shift = kSSLEProjectRowsHeight + kSSLEProjectRowsTopPad;
+        ssleProjectRowsShift = shift;
+        for (UIView *v in [scroll.subviews copy]) {
+            if (v == container || [self isScrollIndicatorView:v])
+                continue;
+            CGFloat native = [self nativeYOfProjectRowsView:v];
+            if (native >= ssleProjectRowsAnchorY - 1) {
+                [ssleProjectRowsNativeY setObject:@(native) forKey:v];
+                if (fabs(v.frame.origin.y - (native + shift)) > 1) {
+                    CGRect f = v.frame;
+                    f.origin.y = native + shift;
+                    v.frame = f;
+                }
+            } else if ([ssleProjectRowsNativeY objectForKey:v]) {
+                // Moved above the anchor by a relayout: unshift it.
+                [ssleProjectRowsNativeY removeObjectForKey:v];
+                if (fabs(v.frame.origin.y - native) > 1) {
+                    CGRect f = v.frame;
+                    f.origin.y = native;
+                    v.frame = f;
+                }
+            }
+        }
+        CGRect f = container.frame;
+        f.origin.y = ssleProjectRowsAnchorY;
+        container.frame = f;
+        extended = ssleProjectRowsBaseHeight + shift;
+    } else {
+        // No anchor ever found: original bottom placement.
+        if (ssleProjectRowsShift > 0)
+            [self restoreShiftedProjectRowsViews];
+        CGRect f = container.frame;
+        f.origin.y = ssleProjectRowsBaseHeight + kSSLEProjectRowsTopPad;
+        container.frame = f;
         extended = ssleProjectRowsBaseHeight + kSSLEProjectRowsTopPad +
                    kSSLEProjectRowsHeight + kSSLEProjectRowsBottomPad;
     }
-    CGRect f = container.frame;
-    f.origin.y = ssleProjectRowsBaseHeight + kSSLEProjectRowsTopPad;
-    container.frame = f;
     [self layoutProjectRows:container width:scroll.bounds.size.width - 32];
     if (fabs(scroll.contentSize.height - extended) > 1) {
         CGSize cs = scroll.contentSize;
         cs.height = extended;
         scroll.contentSize = cs;
     }
+    ssleProjectRowsAppliedExtended = extended;
     if (scroll.subviews.lastObject != container)
         [scroll bringSubviewToFront:container];
 }
@@ -2336,12 +2445,19 @@ static const CGFloat kSSLEProjectRowsBottomPad = 24;
         : [self settingsScrollViewIn:key markers:markers];
     if (!scroll || ![scroll isKindOfClass:UIScrollView.class]) return;
     if (!container) {
-        // Drop any stale container left in another scroll view.
+        // Drop any stale container left in another scroll view,
+        // restoring its shift/contentSize first.
         if (ssleProjectRowsScroll && ssleProjectRowsScroll != scroll) {
-            [[ssleProjectRowsScroll viewWithTag:0x53534C47] removeFromSuperview];
+            UIView *stale =
+                [ssleProjectRowsScroll viewWithTag:0x53534C47];
+            if (stale) [self removeProjectRows:stale];
         }
         ssleProjectRowsScroll = scroll;
         ssleProjectRowsBaseHeight = scroll.contentSize.height;
+        ssleProjectRowsAppliedExtended = 0;
+        ssleProjectRowsAnchorY = -1;
+        ssleProjectRowsShift = 0;
+        [ssleProjectRowsNativeY removeAllObjects];
         container = [[UIView alloc] initWithFrame:CGRectZero];
         container.tag = 0x53534C47;
         NSArray<NSString *> *titles = @[@"项目地址", @"QQ群 1128258859", @"打赏开发者"];
@@ -2400,17 +2516,21 @@ static const CGFloat kSSLEProjectRowsBottomPad = 24;
 
 - (void)removeProjectRows:(UIView *)container {
     UIScrollView *scroll = (UIScrollView *)container.superview;
-    CGFloat extended = ssleProjectRowsBaseHeight + kSSLEProjectRowsTopPad +
-                       kSSLEProjectRowsHeight + kSSLEProjectRowsBottomPad;
     [container removeFromSuperview];
+    // Restore the native layout: unshift anchor-and-below views and
+    // put contentSize back to the native base height.
+    [self restoreShiftedProjectRowsViews];
     if ([scroll isKindOfClass:UIScrollView.class] &&
-        fabs(scroll.contentSize.height - extended) <= 1) {
+        fabs(scroll.contentSize.height -
+             ssleProjectRowsAppliedExtended) <= 1) {
         CGSize cs = scroll.contentSize;
         cs.height = ssleProjectRowsBaseHeight;
         scroll.contentSize = cs;
     }
     if (ssleProjectRowsScroll == scroll) ssleProjectRowsScroll = nil;
     ssleProjectRowsBaseHeight = 0;
+    ssleProjectRowsAppliedExtended = 0;
+    ssleProjectRowsAnchorY = -1;
 }
 
 // Called on ticks where the settings markers are not visible: keep the
