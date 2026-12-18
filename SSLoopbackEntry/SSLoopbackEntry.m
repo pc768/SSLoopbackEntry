@@ -699,7 +699,31 @@ static BOOL ssleSawDiagnosticFail = NO;
 static BOOL sslePromptedAirplaneOn = NO;
 static BOOL sslePromptedAirplaneOff = NO;
 #ifndef SSLE_NO_LOOPBACK
-static BOOL ssleProjectPopupShown = NO;   // auto popup shown once per process, never re-armed
+static BOOL ssleProjectPopupShown = NO;   // auto popup shown once ever, never re-armed
+// Persistent once-ever flag: NSUserDefaults plus a marker file in the
+// app container Library, either one counts (defaults can be reset by
+// some resign/reinstall flows, the file survives those; the file can
+// be cleaned, defaults survive that).
+static NSString *SSLEProjectPopupMarkerPath(void) {
+    NSString *lib = NSSearchPathForDirectoriesInDomains(
+        NSLibraryDirectory, NSUserDomainMask, YES).firstObject;
+    return lib ? [lib stringByAppendingPathComponent:@"SSLEProjectPopupShown"] : nil;
+}
+static BOOL SSLEProjectPopupAlreadyShown(void) {
+    if (ssleProjectPopupShown) return YES;
+    if ([NSUserDefaults.standardUserDefaults boolForKey:@"SSLEProjectPopupShownOnce"])
+        return YES;
+    NSString *p = SSLEProjectPopupMarkerPath();
+    return p && [NSFileManager.defaultManager fileExistsAtPath:p];
+}
+static void SSLEMarkProjectPopupShown(void) {
+    ssleProjectPopupShown = YES;
+    [NSUserDefaults.standardUserDefaults setBool:YES
+                                          forKey:@"SSLEProjectPopupShownOnce"];
+    NSString *p = SSLEProjectPopupMarkerPath();
+    if (p) [@"1" writeToFile:p atomically:YES
+                    encoding:NSUTF8StringEncoding error:nil];
+}
 static __weak UIView *ssleProjectPopupRef = nil;
 static __weak UIScrollView *ssleProjectRowsScroll = nil;
 static CGFloat ssleProjectRowsBaseHeight = 0; // native content height, without our rows
@@ -735,11 +759,23 @@ static void SSLEPatchSheetStrings(void);
         for (NSString *m in markers) {
             if ([self viewTree:key containsMarker:@[m] depth:0]) { hits++; break; }
         }
+        // A positively detected non-settings page (other tab, or the
+        // 系统医生 diagnostics page whose "Anisette 服务器" item
+        // false-positives a settings marker) vetoes settings
+        // detection outright: button and rows hide immediately,
+        // no debounce grace.
+        BOOL otherPage = NO;
+#ifndef SSLE_NO_LOOPBACK
+        if (hits >= 1 || btn || [key viewWithTag:0x53534C47])
+            otherPage = [self nonSettingsPageVisibleIn:key];
+#endif
+        if (otherPage) hits = 0;
         BOOL shouldShow = (hits >= 1);
         // Debounce hiding: a transient marker miss (scrolling, relayout
         // while translating) must not remove and recreate the button.
         static int ssleHideCount = 0;
-        if (shouldShow) ssleHideCount = 0; else ssleHideCount++;
+        if (otherPage) ssleHideCount = 99;
+        else if (shouldShow) ssleHideCount = 0; else ssleHideCount++;
         if (!shouldShow && btn && ssleHideCount <= 3) shouldShow = YES;
         if (!shouldShow) {
 #ifndef SSLE_NO_LOOPBACK
@@ -804,9 +840,8 @@ static void SSLEPatchSheetStrings(void);
 #endif
     }
 #ifndef SSLE_NO_LOOPBACK
-    // The auto popup shows once per process only: ssleProjectPopupShown
-    // is never reset here, so tab switches and leaving/returning to
-    // settings never re-pop it. Manual reopen is the donate row.
+    // The auto popup shows once ever only (persistent flag):
+    // tab switches, leaving/returning and relaunch never re-pop it. Manual reopen is the donate row.
     [self probeLoopbackIfNeeded];
 #endif
 }
@@ -1312,7 +1347,7 @@ static NSTimeInterval ssleLastProbe = 0;
 // --- Free-use popup on entering the SideStore settings page ---
 // Only in the loopback (and combined) variant: the translate-only variant
 // co-loads in the same process, so building this into both would pop it
-// twice. Auto-shown once per process on first entering settings
+// twice. Auto-shown once ever on first entering settings
 // (ssleProjectPopupShown is never reset); never on LiveContainer
 // content or other tabs because
 // updateVisibility only runs for the SideStore bundle and the settings
@@ -2087,7 +2122,7 @@ static NSTimeInterval ssleLastProbe = 0;
 }
 
 - (void)maybeShowProjectPopupIn:(UIWindow *)key {
-    if (ssleProjectPopupShown) return;
+    if (SSLEProjectPopupAlreadyShown()) return;
     // Never auto-pop off the settings page, even if a settings
     // marker false-positives in a reused SwiftUI hierarchy.
     if ([self nonSettingsPageVisibleIn:key]) return;
@@ -2095,10 +2130,10 @@ static NSTimeInterval ssleLastProbe = 0;
 }
 
 // force=YES is the 打赏开发者 settings row: manually reopen the same
-// card any time. The auto popup (force=NO) shows once per process;
-// dismissing never clears ssleProjectPopupShown.
+// card any time. The auto popup (force=NO) shows once ever (persistent
+// flag, survives relaunch/reinstall-over); dismissing never clears it.
 - (void)showProjectPopupIn:(UIWindow *)key force:(BOOL)force {
-    if ((!force && ssleProjectPopupShown) || ssleProjectPopupRef) return;
+    if ((!force && SSLEProjectPopupAlreadyShown()) || ssleProjectPopupRef) return;
     if ([key viewWithTag:0x53534C49]) return;
     UIViewController *top = key.rootViewController;
     while (top.presentedViewController) top = top.presentedViewController;
@@ -2195,7 +2230,7 @@ static NSTimeInterval ssleLastProbe = 0;
         y += 54;
     }
 
-    ssleProjectPopupShown = YES;
+    SSLEMarkProjectPopupShown();
     ssleProjectPopupRef = dim;
     dim.alpha = 0;
     [key addSubview:dim];
@@ -2547,8 +2582,18 @@ static const CGFloat kSSLEProjectRowsBottomPad = 24;
                         @"距离到期还有", @"个 App ID",
                         @"添加源", @"浏览源", @"精选应用",
                         @"常见问题", @"故障排除",
+                        // 系统医生 diagnostics page (under 我的应用):
+                        // its item titles overlap settings markers
+                        // (e.g. "3. Anisette 服务器"), so these must
+                        // positively veto settings detection.
+                        @"配对与后台隧道", @"根证书",
+                        @"已安装的应用程序", @"统一主 ID 标准",
+                        @"运行诊断", @"Good · Stable", @"系统医生",
+                        @"应用程序同步", @"后台隧道与配对文件",
                         @"Refresh All", @"View App IDs",
-                        @"Add Source", @"Browse Sources"];
+                        @"Add Source", @"Browse Sources",
+                        @"Root Certificate", @"Installed Applications",
+                        @"RUN DIAGNOSTICS", @"Tap Here to Run Diagnostics"];
     });
     for (NSString *m in pageMarkers) {
         if ([self viewTree:key containsMarker:@[m] depth:0])
@@ -2603,7 +2648,7 @@ static const CGFloat kSSLEProjectRowsBottomPad = 24;
     BOOL otherPage = [self nonSettingsPageVisibleIn:key];
     if (otherPage) {
         // Popup is settings-only: switching to another page closes
-        // it immediately, without re-arming the once-per-process
+        // it immediately, without re-arming the once-ever
         // auto popup.
         if (ssleProjectPopupRef) [self dismissProjectPopup:nil];
         if (container) [self removeProjectRows:container];
