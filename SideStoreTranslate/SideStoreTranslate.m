@@ -670,11 +670,88 @@ static void STRebindCoreTextInImage(const struct mach_header *header, intptr_t s
     }
 }
 
+static void STWriteSlot(void **slot, void *replacement, BOOL auth) {
+    vm_address_t page = (vm_address_t)slot & ~(vm_page_size - 1);
+    if (vm_protect(mach_task_self(), page, vm_page_size, false, VM_PROT_READ|VM_PROT_WRITE|VM_PROT_COPY) != KERN_SUCCESS) return;
+    *slot = auth ? STSignForSlot(replacement, slot) : replacement;
+    vm_protect(mach_task_self(), page, vm_page_size, false, VM_PROT_READ);
+}
+static BOOL STSlotIsAuth(const struct mach_header_64 *mh, intptr_t slide, void *addr) {
+    const uint8_t *ptr = (const uint8_t *)(mh + 1);
+    for (uint32_t i=0;i<mh->ncmds;i++){ const struct load_command *lc=(void*)ptr;
+        if (lc->cmd==LC_SEGMENT_64){ const struct segment_command_64 *seg=(void*)ptr; const struct section_64 *sec=(void*)(seg+1);
+            for(uint32_t j=0;j<seg->nsects;j++,sec++){ uintptr_t start=sec->addr+slide; if((uintptr_t)addr>=start && (uintptr_t)addr<start+sec->size) return strcmp(sec->sectname,"__auth_got")==0; } }
+        ptr+=lc->cmdsize; }
+    return NO;
+}
+static void STBindStream(const struct mach_header_64 *mh, intptr_t slide, const uint8_t *stream, uint32_t size, const struct segment_command_64 **segs, uint32_t nsegs) {
+    const uint8_t *p=stream, *end=stream+size; const char *sym=NULL; uint32_t segIndex=0; uint64_t segOffset=0; int type=1;
+    struct { const char *name; void *repl; } targets[] = {
+        {"_CTLineCreateWithAttributedString",(void*)STCTLineCreate},
+        {"_CTTypesetterCreateWithAttributedString",(void*)STCTTypesetterCreate},
+        {"_CTTypesetterCreateWithAttributedStringAndOptions",(void*)STCTTypesetterCreateWithOptions},
+        {"_CTFramesetterCreateWithAttributedString",(void*)STCTFramesetterCreate},
+    };
+    while(p<end){ uint8_t byte=*p++; uint8_t opcode=byte&0xF0, imm=byte&0x0F;
+        switch(opcode){
+            case 0x00: return;
+            case 0x10: { uint64_t v=0; int shift=0; while(1){uint8_t b=*p++; v|=(uint64_t)(b&0x7F)<<shift; shift+=7; if(!(b&0x80))break;} break; }
+            case 0x20: type=imm; break;
+            case 0x30: sym=(const char*)p; while(*p++); break;
+            case 0x40: type=imm; { uint64_t v=0; int shift=0; while(1){uint8_t b=*p++; v|=(uint64_t)(b&0x7F)<<shift; shift+=7; if(!(b&0x80))break;} break; }
+            case 0x50: { uint64_t v=0; int shift=0; while(1){uint8_t b=*p++; v|=(uint64_t)(b&0x7F)<<shift; shift+=7; if(!(b&0x80))break;} break; }
+            case 0x60: segIndex=imm; { uint64_t v=0; int shift=0; while(1){uint8_t b=*p++; v|=(uint64_t)(b&0x7F)<<shift; shift+=7; if(!(b&0x80))break;} segOffset=v; break; }
+            case 0x70: { int64_t v=0; int shift=0; while(1){uint8_t b=*p++; v|=(int64_t)(b&0x7F)<<shift; shift+=7; if(!(b&0x80)){ if(b&0x40) v|=-(1LL<<shift); break;}} segOffset+=v; break; }
+            case 0x80: case 0x90: case 0xA0: case 0xB0: case 0xC0: {
+                uint64_t count=1, skip=0;
+                if(opcode==0x90){ uint64_t v=0; int shift=0; while(1){uint8_t b=*p++; v|=(uint64_t)(b&0x7F)<<shift; shift+=7; if(!(b&0x80))break;} skip=v; }
+                if(opcode==0xB0){ uint64_t v=0; int shift=0; while(1){uint8_t b=*p++; v|=(uint64_t)(b&0x7F)<<shift; shift+=7; if(!(b&0x80))break;} count=v; skip=imm*sizeof(void*); }
+                if(opcode==0xC0){ uint64_t v=0; int shift=0; while(1){uint8_t b=*p++; v|=(uint64_t)(b&0x7F)<<shift; shift+=7; if(!(b&0x80))break;} count=v; uint64_t v2=0; shift=0; while(1){uint8_t b=*p++; v2|=(uint64_t)(b&0x7F)<<shift; shift+=7; if(!(b&0x80))break;} skip=v2; }
+                for(uint64_t i=0;i<count;i++){
+                    if(sym && segIndex<nsegs){ for(size_t q=0;q<4;q++) if(strcmp(sym,targets[q].name)==0){
+                        void **slot=(void**)(segs[segIndex]->vmaddr+slide+segOffset);
+                        STWriteSlot(slot, targets[q].repl, STSlotIsAuth(mh,slide,slot));
+                        NSLog(@"[SideStoreTranslator] bind rebound %s", sym);
+                    } }
+                    segOffset += sizeof(void*) + skip;
+                    if(opcode==0x80) segOffset += imm*sizeof(void*) - sizeof(void*);
+                }
+                break; }
+            default: return;
+        }
+    }
+}
+static void STRebindByName(const struct mach_header *header, intptr_t slide) {
+    Dl_info selfInfo={0}, imageInfo={0};
+    if(dladdr((void*)&STRebindByName,&selfInfo) && selfInfo.dli_fbase==(void*)header) return;
+    if(!dladdr(header,&imageInfo)||!imageInfo.dli_fname) return;
+    if(strstr(imageInfo.dli_fname,"CoreText")) return;
+    const struct mach_header_64 *mh=(void*)header; if(mh->magic!=MH_MAGIC_64) return;
+    const struct segment_command_64 *segs[32]; uint32_t nsegs=0;
+    const struct dyld_info_command *info=NULL; const struct linkedit_data_command *chained=NULL;
+    const uint8_t *ptr=(const uint8_t*)(mh+1);
+    for(uint32_t i=0;i<mh->ncmds;i++){ const struct load_command *lc=(void*)ptr;
+        if(lc->cmd==LC_SEGMENT_64 && nsegs<32) segs[nsegs++]=(void*)ptr;
+        if(lc->cmd==LC_DYLD_INFO_ONLY||lc->cmd==LC_DYLD_INFO) info=(void*)ptr;
+        if(lc->cmd==0x80000022) chained=(void*)ptr;
+        ptr+=lc->cmdsize; }
+    if(info){
+        const uint8_t *base=(const uint8_t*)mh;
+        // file offsets in dyld info are relative to image start for in-memory? Use slide-adjusted: stream = base + off - (segs[0]->vmaddr+slide - (uintptr_t)base) approx via __TEXT fileoff
+        uintptr_t textVm = segs[0]->vmaddr + slide;
+        intptr_t delta = (intptr_t)base - (intptr_t)textVm;
+        if(info->bind_size) STBindStream(mh,slide,base+info->bind_off+delta - (intptr_t)segs[0]->fileoff,info->bind_size,segs,nsegs);
+        if(info->weak_bind_size) STBindStream(mh,slide,base+info->weak_bind_off+delta - (intptr_t)segs[0]->fileoff,info->weak_bind_size,segs,nsegs);
+        if(info->lazy_bind_size) STBindStream(mh,slide,base+info->lazy_bind_off+delta - (intptr_t)segs[0]->fileoff,info->lazy_bind_size,segs,nsegs);
+    }
+    (void)chained;
+}
 static void STInstallCoreTextRebind(void) {
     static dispatch_once_t once;
     dispatch_once(&once, ^{
         // Covers already-loaded images now and future images on load.
         _dyld_register_func_for_add_image(STRebindCoreTextInImage);
+        _dyld_register_func_for_add_image(STRebindByName);
     });
 }
 
