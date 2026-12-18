@@ -83,6 +83,29 @@ static BOOL STIsBuiltInSideStore(void) {
     if (![NSUserDefaults respondsToSelector:selector]) return NO;
     return ((BOOL (*)(id,SEL))objc_msgSend)(NSUserDefaults.class, selector);
 }
+// Guest gate for host-unsafe work (CoreText slot rebinding, NSAttributedString
+// init hooks). LiveContainer classic mode runs the SideStore guest in the
+// host process, so the main bundle id stays com.kdt.livecontainer even while
+// SideStore is on screen; a bundle-id-only check would therefore never arm
+// in the guest. The reliable distinction is state, not process identity:
+//   - main bundle com.SideStore.SideStore  -> guest, allow
+//   - LC host UI (isSideStore == NO)       -> host, always skip
+//   - LC process with isSideStore == YES   -> SideStore guest active, allow
+// st227 armed the rebind unconditionally in the constructor, so it ran in
+// the LC host UI at launch and crashed LiveContainer before SideStore ever
+// opened. Nothing host-unsafe may install until this returns YES.
+static BOOL STIsSideStoreGuest(void) {
+    NSString *identifier = NSBundle.mainBundle.bundleIdentifier;
+    if ([identifier isEqualToString:@"com.SideStore.SideStore"]) return YES;
+    return STIsBuiltInSideStore();
+}
+// Set only after STIsSideStoreGuest() has been observed YES in normal ObjC
+// context. Rebind entry points check this plain flag instead of touching
+// NSBundle/NSUserDefaults, so they stay safe if ever reached from a dyld
+// callback or another low-level context.
+static volatile BOOL STGuestConfirmed = NO;
+static void STInstallGuestOnlyHooks(void);
+static BOOL STReplaceMethod(Class cls, SEL selector, IMP replacement, IMP *original);
 static NSString *STWhitespaceCollapsed(NSString *key) {
     if (!key) return nil;
     NSArray<NSString *> *parts = [key componentsSeparatedByCharactersInSet:
@@ -462,6 +485,10 @@ static BOOL STTranslationReady(void) {
     if (STEnabled) {
         STScheduleInitialScan();
         STStartVisibilityTimer();
+        // First confirmed SideStore-guest moment: only now may the
+        // host-unsafe CoreText rebind / NSAttributedString hooks install.
+        static dispatch_once_t guestHooksOnce;
+        dispatch_once(&guestHooksOnce, ^{ STInstallGuestOnlyHooks(); });
     }
     return STEnabled;
 }
@@ -534,14 +561,14 @@ static const struct {
 // without PAC, where slots are unsigned anyway.
 static NSMutableDictionary<NSString *, id> *STCTCache;
 static NSLock *STCTCacheLock;
-static BOOL STCTReadyCached = NO;
 
 static NSAttributedString *STCTTranslated(CFAttributedStringRef value) {
     if (!value) return nil;
-    if (!STCTReadyCached) {
-        if (!STTranslationReady()) return nil;
-        STCTReadyCached = YES;
-    }
+    // Rebound slots stay rebound when the user returns to the LC host UI in
+    // the same process, so re-check guest state on every call instead of
+    // caching readiness; host text must never be translated.
+    if (!STIsSideStoreGuest()) return nil;
+    if (!STTranslationReady()) return nil;
     NSAttributedString *attributed = (__bridge NSAttributedString *)value;
     NSString *string = attributed.string;
     NSUInteger length = string.length;
@@ -612,57 +639,171 @@ static void *STSignForSlot(void *pointer, void *slot) {
     return pointer;
 }
 
-static void STRebindCoreTextInImage(const struct mach_header *header, intptr_t slide) {
-    Dl_info selfInfo = {0}, imageInfo = {0};
-    if (dladdr((const void *)&STRebindCoreTextInImage, &selfInfo) &&
-        selfInfo.dli_fbase == (void *)header) return; // own image: no recursion
-    if (!dladdr(header, &imageInfo) || !imageInfo.dli_fname) return;
-    if (strstr(imageInfo.dli_fname, "CoreText")) return;
-    const struct mach_header_64 *mh = (const struct mach_header_64 *)header;
-    if (mh->magic != MH_MAGIC_64) return;
-    // Resolve real addresses via dlsym: taking a function address in this
-    // image may yield our own stub, which would never match import slots.
-    static struct { void *original; void *replacement; } pairs[6];
-    static dispatch_once_t pairsOnce;
-    dispatch_once(&pairsOnce, ^{
-        pairs[0] = (typeof(pairs[0])){ dlsym(RTLD_DEFAULT, "CTLineCreateWithAttributedString"), (void *)STCTLineCreate };
-        pairs[1] = (typeof(pairs[0])){ dlsym(RTLD_DEFAULT, "CTTypesetterCreateWithAttributedString"), (void *)STCTTypesetterCreate };
-        pairs[2] = (typeof(pairs[0])){ dlsym(RTLD_DEFAULT, "CTTypesetterCreateWithAttributedStringAndOptions"), (void *)STCTTypesetterCreateWithOptions };
-        pairs[3] = (typeof(pairs[0])){ dlsym(RTLD_DEFAULT, "CTFramesetterCreateWithAttributedString"), (void *)STCTFramesetterCreate };
-        pairs[4] = (typeof(pairs[0])){ dlsym(RTLD_DEFAULT, "CTLineCreateWithAttributedString"), (void *)STCTLineCreate };
-        pairs[5] = (typeof(pairs[0])){ dlsym(RTLD_DEFAULT, "CTTypesetterCreateWithAttributedString"), (void *)STCTTypesetterCreate };
+// --- CoreText slot rebinding (guest-only, bounds-checked) ---
+// st227 walked in-memory chained-fixup slots as if the on-disk chain
+// encoding (bind/auth/next bits) were still present. dyld rewrites those
+// slots to resolved pointers at load time, so the "next" walk followed
+// bits of a real address and wrote to arbitrary offsets -- in the LC host
+// process, because the constructor armed it unconditionally. That is the
+// crash. This version never interprets a loaded slot as a chain entry:
+// it uses chained-fixup metadata only to locate fixup pages, then scans
+// those pages for slots whose (PAC-stripped) value exactly equals a real
+// CoreText creator address, and rewrites only those slots.
+
+// Mach-O segname/sectname are fixed 16-byte fields, not always NUL-terminated.
+static BOOL STNameEquals(const char *field, const char *name) {
+    size_t len = strlen(name);
+    return len < 16 && strncmp(field, name, len) == 0 && field[len] == '\0';
+}
+typedef struct { void *original; void *replacement; const char *name; } STCTPair;
+static const STCTPair *STCoreTextPairs(size_t *count) {
+    static STCTPair pairs[4];
+    static dispatch_once_t once;
+    dispatch_once(&once, ^{
+        pairs[0] = (STCTPair){ dlsym(RTLD_DEFAULT, "CTLineCreateWithAttributedString"), (void *)STCTLineCreate, "_CTLineCreateWithAttributedString" };
+        pairs[1] = (STCTPair){ dlsym(RTLD_DEFAULT, "CTTypesetterCreateWithAttributedString"), (void *)STCTTypesetterCreate, "_CTTypesetterCreateWithAttributedString" };
+        pairs[2] = (STCTPair){ dlsym(RTLD_DEFAULT, "CTTypesetterCreateWithAttributedStringAndOptions"), (void *)STCTTypesetterCreateWithOptions, "_CTTypesetterCreateWithAttributedStringAndOptions" };
+        pairs[3] = (STCTPair){ dlsym(RTLD_DEFAULT, "CTFramesetterCreateWithAttributedString"), (void *)STCTFramesetterCreate, "_CTFramesetterCreateWithAttributedString" };
     });
+    if (count) *count = sizeof(pairs) / sizeof(pairs[0]);
+    return pairs;
+}
+
+// Validate the load-command table before walking it. Returns the end of
+// the commands, or NULL if anything is inconsistent.
+static const uint8_t *STLoadCommandsEnd(const struct mach_header_64 *mh) {
+    if (!mh || mh->magic != MH_MAGIC_64) return NULL;
+    if (mh->ncmds == 0 || mh->ncmds > 512) return NULL;
+    if (mh->sizeofcmds == 0 || mh->sizeofcmds > 1024 * 1024) return NULL;
     const uint8_t *ptr = (const uint8_t *)(mh + 1);
-    for (uint32_t command = 0; command < mh->ncmds; command++) {
+    const uint8_t *end = ptr + mh->sizeofcmds;
+    for (uint32_t i = 0; i < mh->ncmds; i++) {
+        if (ptr + sizeof(struct load_command) > end) return NULL;
+        const struct load_command *lc = (const void *)ptr;
+        if (lc->cmdsize < sizeof(struct load_command) ||
+            (lc->cmdsize & 7) != 0 || ptr + lc->cmdsize > end) return NULL;
+        if (lc->cmd == LC_SEGMENT_64) {
+            if (lc->cmdsize < sizeof(struct segment_command_64)) return NULL;
+            const struct segment_command_64 *seg = (const void *)ptr;
+            uint64_t need = sizeof(struct segment_command_64) +
+                            (uint64_t)seg->nsects * sizeof(struct section_64);
+            if (need > lc->cmdsize) return NULL;
+        }
+        ptr += lc->cmdsize;
+    }
+    return end;
+}
+
+// Locate the section containing addr. On success reports whether it is an
+// authenticated GOT and which protection to restore after a write.
+// Only __DATA / __DATA_CONST sections are writable targets; anything else
+// (notably __TEXT) is refused, so no text page is ever made writable.
+static BOOL STSlotSectionInfo(const struct mach_header_64 *mh, intptr_t slide,
+                              uintptr_t addr, BOOL *auth, vm_prot_t *restoreProt) {
+    const uint8_t *end = STLoadCommandsEnd(mh);
+    if (!end) return NO;
+    const uint8_t *ptr = (const uint8_t *)(mh + 1);
+    for (uint32_t i = 0; i < mh->ncmds; i++) {
         const struct load_command *lc = (const void *)ptr;
         if (lc->cmd == LC_SEGMENT_64) {
             const struct segment_command_64 *seg = (const void *)ptr;
-            const struct section_64 *section = (const void *)(seg + 1);
-            for (uint32_t j = 0; j < seg->nsects; j++, section++) {
-                BOOL authenticated = strcmp(section->sectname, "__auth_got") == 0;
-                if (!authenticated &&
-                    strcmp(section->sectname, "__got") &&
-                    strcmp(section->sectname, "__la_symbol_ptr") &&
-                    strcmp(section->sectname, "__nl_symbol_ptr")) continue;
-                void **slots = (void **)(section->addr + slide);
-                for (uint64_t k = 0; k < section->size / sizeof(void *); k++) {
-                    void *stripped = STStripPAC(slots[k]);
-                    for (size_t q = 0; q < sizeof(pairs) / sizeof(pairs[0]); q++) {
-                        if (stripped != STStripPAC(pairs[q].original)) continue;
-                        vm_address_t page = (vm_address_t)&slots[k] &
-                                            ~(vm_address_t)(vm_page_size - 1);
-                        kern_return_t kr = vm_protect(mach_task_self(), page,
-                            vm_page_size, false,
-                            VM_PROT_READ | VM_PROT_WRITE | VM_PROT_COPY);
-                        if (kr != KERN_SUCCESS) continue;
-                        slots[k] = authenticated
-                            ? STSignForSlot(pairs[q].replacement, &slots[k])
-                            : pairs[q].replacement;
-                        vm_protect(mach_task_self(), page, vm_page_size,
-                                   false, VM_PROT_READ);
-                        NSLog(@"[SideStoreTranslator] CoreText slot rebound in %s auth=%d",
-                              imageInfo.dli_fname, authenticated);
+            BOOL isData = STNameEquals(seg->segname, "__DATA");
+            BOOL isDataConst = STNameEquals(seg->segname, "__DATA_CONST");
+            if (isData || isDataConst) {
+                const struct section_64 *sec = (const void *)(seg + 1);
+                for (uint32_t j = 0; j < seg->nsects; j++, sec++) {
+                    uintptr_t start = (uintptr_t)(sec->addr + slide);
+                    uintptr_t segStart = (uintptr_t)(seg->vmaddr + slide);
+                    if (sec->size == 0 || start < segStart ||
+                        sec->size > seg->vmsize ||
+                        start - segStart > seg->vmsize - sec->size) continue;
+                    if (addr >= start && addr + sizeof(void *) <= start + sec->size &&
+                        addr + sizeof(void *) >= addr) {
+                        if (auth) *auth = STNameEquals(sec->sectname, "__auth_got");
+                        if (restoreProt) *restoreProt = isDataConst
+                            ? VM_PROT_READ : (VM_PROT_READ | VM_PROT_WRITE);
+                        return YES;
                     }
+                }
+            }
+        }
+        ptr += lc->cmdsize;
+    }
+    return NO;
+}
+
+static BOOL STWriteSlot(void **slot, void *replacement, BOOL auth, vm_prot_t restoreProt) {
+    if (!slot || ((uintptr_t)slot & (sizeof(void *) - 1)) != 0 || !replacement) return NO;
+    vm_address_t page = (vm_address_t)slot & ~(vm_address_t)(vm_page_size - 1);
+    if (vm_protect(mach_task_self(), page, vm_page_size, false,
+                   VM_PROT_READ | VM_PROT_WRITE | VM_PROT_COPY) != KERN_SUCCESS)
+        return NO;
+    *slot = auth ? STSignForSlot(replacement, slot) : replacement;
+    vm_protect(mach_task_self(), page, vm_page_size, false, restoreProt);
+    return YES;
+}
+
+// If slot currently holds a CoreText creator, rebind it. Exact value
+// match only; already-rebound slots are left alone (idempotent).
+static BOOL STMaybeRebindSlot(const struct mach_header_64 *mh, intptr_t slide,
+                              void **slot, const char *imageName) {
+    size_t count = 0;
+    const STCTPair *pairs = STCoreTextPairs(&count);
+    void *stripped = STStripPAC(*slot);
+    for (size_t q = 0; q < count; q++) {
+        if (!pairs[q].original || stripped != STStripPAC(pairs[q].original)) continue;
+        BOOL auth = NO;
+        vm_prot_t restoreProt = VM_PROT_READ;
+        if (!STSlotSectionInfo(mh, slide, (uintptr_t)slot, &auth, &restoreProt))
+            return NO;
+        if (STWriteSlot(slot, pairs[q].replacement, auth, restoreProt)) {
+            NSLog(@"[SideStoreTranslator] CoreText slot rebound %s auth=%d in %s",
+                  pairs[q].name, auth, imageName ?: "?");
+            return YES;
+        }
+        return NO;
+    }
+    return NO;
+}
+
+static BOOL STImageIsSkipped(const struct mach_header *header, const char **nameOut) {
+    Dl_info selfInfo = {0}, imageInfo = {0};
+    if (dladdr((const void *)&STImageIsSkipped, &selfInfo) &&
+        selfInfo.dli_fbase == (void *)header) return YES; // own image
+    if (!dladdr(header, &imageInfo) || !imageInfo.dli_fname) return YES;
+    if (strstr(imageInfo.dli_fname, "CoreText")) return YES;
+    if (nameOut) *nameOut = imageInfo.dli_fname;
+    return NO;
+}
+
+// Value-match scan of the classic GOT sections.
+static void STRebindCoreTextInImage(const struct mach_header *header, intptr_t slide) {
+    if (!STGuestConfirmed) return; // host UI: never touch slots
+    const char *imageName = NULL;
+    if (STImageIsSkipped(header, &imageName)) return;
+    const struct mach_header_64 *mh = (const struct mach_header_64 *)header;
+    if (!STLoadCommandsEnd(mh)) return;
+    const uint8_t *ptr = (const uint8_t *)(mh + 1);
+    for (uint32_t i = 0; i < mh->ncmds; i++) {
+        const struct load_command *lc = (const void *)ptr;
+        if (lc->cmd == LC_SEGMENT_64) {
+            const struct segment_command_64 *seg = (const void *)ptr;
+            if (STNameEquals(seg->segname, "__DATA") ||
+                STNameEquals(seg->segname, "__DATA_CONST")) {
+                const struct section_64 *sec = (const void *)(seg + 1);
+                for (uint32_t j = 0; j < seg->nsects; j++, sec++) {
+                    if (!STNameEquals(sec->sectname, "__auth_got") &&
+                        !STNameEquals(sec->sectname, "__got") &&
+                        !STNameEquals(sec->sectname, "__la_symbol_ptr") &&
+                        !STNameEquals(sec->sectname, "__nl_symbol_ptr")) continue;
+                    uintptr_t start = (uintptr_t)(sec->addr + slide);
+                    uintptr_t segStart = (uintptr_t)(seg->vmaddr + slide);
+                    if (start < segStart || sec->size > seg->vmsize ||
+                        start - segStart > seg->vmsize - sec->size) continue;
+                    if ((start & (sizeof(void *) - 1)) != 0) continue;
+                    void **slots = (void **)start;
+                    for (uint64_t k = 0; k < sec->size / sizeof(void *); k++)
+                        STMaybeRebindSlot(mh, slide, &slots[k], imageName);
                 }
             }
         }
@@ -670,149 +811,152 @@ static void STRebindCoreTextInImage(const struct mach_header *header, intptr_t s
     }
 }
 
-static void STWriteSlot(void **slot, void *replacement, BOOL auth) {
-    vm_address_t page = (vm_address_t)slot & ~(vm_page_size - 1);
-    if (vm_protect(mach_task_self(), page, vm_page_size, false, VM_PROT_READ|VM_PROT_WRITE|VM_PROT_COPY) != KERN_SUCCESS) return;
-    *slot = auth ? STSignForSlot(replacement, slot) : replacement;
-    vm_protect(mach_task_self(), page, vm_page_size, false, VM_PROT_READ);
-}
-static BOOL STSlotIsAuth(const struct mach_header_64 *mh, intptr_t slide, void *addr) {
-    const uint8_t *ptr = (const uint8_t *)(mh + 1);
-    for (uint32_t i=0;i<mh->ncmds;i++){ const struct load_command *lc=(void*)ptr;
-        if (lc->cmd==LC_SEGMENT_64){ const struct segment_command_64 *seg=(void*)ptr; const struct section_64 *sec=(void*)(seg+1);
-            for(uint32_t j=0;j<seg->nsects;j++,sec++){ uintptr_t start=sec->addr+slide; if((uintptr_t)addr>=start && (uintptr_t)addr<start+sec->size) return strcmp(sec->sectname,"__auth_got")==0; } }
-        ptr+=lc->cmdsize; }
-    return NO;
-}
-static void STBindStream(const struct mach_header_64 *mh, intptr_t slide, const uint8_t *stream, uint32_t size, const struct segment_command_64 **segs, uint32_t nsegs) {
-    const uint8_t *p=stream, *end=stream+size; const char *sym=NULL; uint32_t segIndex=0; uint64_t segOffset=0; int type=1;
-    struct { const char *name; void *repl; } targets[] = {
-        {"_CTLineCreateWithAttributedString",(void*)STCTLineCreate},
-        {"_CTTypesetterCreateWithAttributedString",(void*)STCTTypesetterCreate},
-        {"_CTTypesetterCreateWithAttributedStringAndOptions",(void*)STCTTypesetterCreateWithOptions},
-        {"_CTFramesetterCreateWithAttributedString",(void*)STCTFramesetterCreate},
-    };
-    while(p<end){ uint8_t byte=*p++; uint8_t opcode=byte&0xF0, imm=byte&0x0F;
-        switch(opcode){
-            case 0x00: return;
-            case 0x10: { uint64_t v=0; int shift=0; while(1){uint8_t b=*p++; v|=(uint64_t)(b&0x7F)<<shift; shift+=7; if(!(b&0x80))break;} break; }
-            case 0x20: type=imm; break;
-            case 0x30: sym=(const char*)p; while(*p++); break;
-            case 0x40: type=imm; { uint64_t v=0; int shift=0; while(1){uint8_t b=*p++; v|=(uint64_t)(b&0x7F)<<shift; shift+=7; if(!(b&0x80))break;} break; }
-            case 0x50: { uint64_t v=0; int shift=0; while(1){uint8_t b=*p++; v|=(uint64_t)(b&0x7F)<<shift; shift+=7; if(!(b&0x80))break;} break; }
-            case 0x60: segIndex=imm; { uint64_t v=0; int shift=0; while(1){uint8_t b=*p++; v|=(uint64_t)(b&0x7F)<<shift; shift+=7; if(!(b&0x80))break;} segOffset=v; break; }
-            case 0x70: { int64_t v=0; int shift=0; while(1){uint8_t b=*p++; v|=(int64_t)(b&0x7F)<<shift; shift+=7; if(!(b&0x80)){ if(b&0x40) v|=-(1LL<<shift); break;}} segOffset+=v; break; }
-            case 0x80: case 0x90: case 0xA0: case 0xB0: case 0xC0: {
-                uint64_t count=1, skip=0;
-                if(opcode==0x90){ uint64_t v=0; int shift=0; while(1){uint8_t b=*p++; v|=(uint64_t)(b&0x7F)<<shift; shift+=7; if(!(b&0x80))break;} skip=v; }
-                if(opcode==0xB0){ uint64_t v=0; int shift=0; while(1){uint8_t b=*p++; v|=(uint64_t)(b&0x7F)<<shift; shift+=7; if(!(b&0x80))break;} count=v; skip=imm*sizeof(void*); }
-                if(opcode==0xC0){ uint64_t v=0; int shift=0; while(1){uint8_t b=*p++; v|=(uint64_t)(b&0x7F)<<shift; shift+=7; if(!(b&0x80))break;} count=v; uint64_t v2=0; shift=0; while(1){uint8_t b=*p++; v2|=(uint64_t)(b&0x7F)<<shift; shift+=7; if(!(b&0x80))break;} skip=v2; }
-                for(uint64_t i=0;i<count;i++){
-                    if(sym && segIndex<nsegs){ for(size_t q=0;q<4;q++) if(strcmp(sym,targets[q].name)==0){
-                        void **slot=(void**)(segs[segIndex]->vmaddr+slide+segOffset);
-                        STWriteSlot(slot, targets[q].repl, STSlotIsAuth(mh,slide,slot));
-                        NSLog(@"[SideStoreTranslator] bind rebound %s", sym);
-                    } }
-                    segOffset += sizeof(void*) + skip;
-                    if(opcode==0x80) segOffset += imm*sizeof(void*) - sizeof(void*);
-                }
-                break; }
-            default: return;
-        }
-    }
-}
-static void STRebindByName(const struct mach_header *header, intptr_t slide) {
-    Dl_info selfInfo={0}, imageInfo={0};
-    if(dladdr((void*)&STRebindByName,&selfInfo) && selfInfo.dli_fbase==(void*)header) return;
-    if(!dladdr(header,&imageInfo)||!imageInfo.dli_fname) return;
-    if(strstr(imageInfo.dli_fname,"CoreText")) return;
-    const struct mach_header_64 *mh=(void*)header; if(mh->magic!=MH_MAGIC_64) return;
-    const struct segment_command_64 *segs[32]; uint32_t nsegs=0;
-    const struct dyld_info_command *info=NULL; const struct linkedit_data_command *chained=NULL;
-    const uint8_t *ptr=(const uint8_t*)(mh+1);
-    for(uint32_t i=0;i<mh->ncmds;i++){ const struct load_command *lc=(void*)ptr;
-        if(lc->cmd==LC_SEGMENT_64 && nsegs<32) segs[nsegs++]=(void*)ptr;
-        if(lc->cmd==LC_DYLD_INFO_ONLY||lc->cmd==LC_DYLD_INFO) info=(void*)ptr;
-        if(lc->cmd==0x80000022) chained=(void*)ptr;
-        ptr+=lc->cmdsize; }
-    if(info){
-        const uint8_t *base=(const uint8_t*)mh;
-        // file offsets in dyld info are relative to image start for in-memory? Use slide-adjusted: stream = base + off - (segs[0]->vmaddr+slide - (uintptr_t)base) approx via __TEXT fileoff
-        uintptr_t textVm = segs[0]->vmaddr + slide;
-        intptr_t delta = (intptr_t)base - (intptr_t)textVm;
-        if(info->bind_size) STBindStream(mh,slide,base+info->bind_off+delta - (intptr_t)segs[0]->fileoff,info->bind_size,segs,nsegs);
-        if(info->weak_bind_size) STBindStream(mh,slide,base+info->weak_bind_off+delta - (intptr_t)segs[0]->fileoff,info->weak_bind_size,segs,nsegs);
-        if(info->lazy_bind_size) STBindStream(mh,slide,base+info->lazy_bind_off+delta - (intptr_t)segs[0]->fileoff,info->lazy_bind_size,segs,nsegs);
-    }
-    (void)chained;
-}
+// Chained-fixup images: metadata only locates fixup pages and confirms a
+// CoreText import exists; slots are found by value match, never by
+// walking the (already-resolved) chain encoding. Every offset, count and
+// string from the fixup blob is bounds-checked against the blob size and
+// the containing segment before use.
 static void STRebindChained(const struct mach_header *header, intptr_t slide) {
-    Dl_info selfInfo={0}, imageInfo={0};
-    if(dladdr((void*)&STRebindChained,&selfInfo) && selfInfo.dli_fbase==(void*)header) return;
-    if(!dladdr(header,&imageInfo)||!imageInfo.dli_fname) return;
-    if(strstr(imageInfo.dli_fname,"CoreText")) return;
-    const struct mach_header_64 *mh=(void*)header; if(mh->magic!=MH_MAGIC_64) return;
-    const struct linkedit_data_command *chained=NULL;
-    const struct segment_command_64 *linkedit=NULL; const struct segment_command_64 *text=NULL;
-    const uint8_t *ptr=(const uint8_t*)(mh+1);
-    for(uint32_t i=0;i<mh->ncmds;i++){ const struct load_command *lc=(void*)ptr;
-        if(lc->cmd==LC_SEGMENT_64){ const struct segment_command_64 *seg=(void*)ptr;
-            if(strcmp(seg->segname,"__LINKEDIT")==0) linkedit=seg;
-            if(strcmp(seg->segname,"__TEXT")==0) text=seg; }
-        if(lc->cmd==0x80000022) chained=(void*)ptr;
-        ptr+=lc->cmdsize; }
-    if(!chained||!linkedit||!text) return;
-    const uint8_t *fixups = (const uint8_t*)(linkedit->vmaddr+slide + (chained->dataoff - linkedit->fileoff));
-    uint32_t startsOff=*(uint32_t*)(fixups+4), importsOff=*(uint32_t*)(fixups+8), symbolsOff=*(uint32_t*)(fixups+12), importsCount=*(uint32_t*)(fixups+16);
-    const uint32_t *imports=(void*)(fixups+importsOff);
-    const char *symbols=(const char*)(fixups+symbolsOff);
-    struct { const char *name; void *repl; } targets[] = {
-        {"_CTLineCreateWithAttributedString",(void*)STCTLineCreate},
-        {"_CTTypesetterCreateWithAttributedString",(void*)STCTTypesetterCreate},
-        {"_CTTypesetterCreateWithAttributedStringAndOptions",(void*)STCTTypesetterCreateWithOptions},
-        {"_CTFramesetterCreateWithAttributedString",(void*)STCTFramesetterCreate},
-    };
-    int targetOrdinal[4]; for(int q=0;q<4;q++) targetOrdinal[q]=-1;
-    for(uint32_t i=0;i<importsCount;i++){ uint32_t imp=imports[i]; uint32_t nameOff=(imp>>9)&0x7FFFFF; const char *name=symbols+nameOff;
-        for(int q=0;q<4;q++) if(strcmp(name,targets[q].name)==0) targetOrdinal[q]=i; }
-    BOOL any=NO; for(int q=0;q<4;q++) if(targetOrdinal[q]>=0) any=YES;
-    if(!any) return;
-    const uint8_t *starts=fixups+startsOff;
-    uint32_t segCount=*(uint32_t*)starts;
-    for(uint32_t s=0;s<segCount;s++){ uint32_t segOff=*(uint32_t*)(starts+4+s*4); if(!segOff) continue;
-        const uint8_t *seg=starts+segOff;
-        uint16_t pageSize=*(uint16_t*)(seg+4); uint16_t pointerFormat=*(uint16_t*)(seg+6);
-        uint64_t segmentOffset=*(uint64_t*)(seg+8); uint16_t pageCount=*(uint16_t*)(seg+20);
+    if (!STGuestConfirmed) return; // host UI: never touch slots
+    const char *imageName = NULL;
+    if (STImageIsSkipped(header, &imageName)) return;
+    const struct mach_header_64 *mh = (const struct mach_header_64 *)header;
+    if (!STLoadCommandsEnd(mh)) return;
+
+    const struct segment_command_64 *segs[64];
+    uint32_t nsegs = 0;
+    const struct segment_command_64 *linkedit = NULL;
+    const struct linkedit_data_command *chained = NULL;
+    const uint8_t *ptr = (const uint8_t *)(mh + 1);
+    for (uint32_t i = 0; i < mh->ncmds; i++) {
+        const struct load_command *lc = (const void *)ptr;
+        if (lc->cmd == LC_SEGMENT_64) {
+            const struct segment_command_64 *seg = (const void *)ptr;
+            if (nsegs < 64) segs[nsegs++] = seg;
+            if (STNameEquals(seg->segname, "__LINKEDIT")) linkedit = seg;
+        }
+        if (lc->cmd == 0x80000022 /* LC_DYLD_CHAINED_FIXUPS */ &&
+            lc->cmdsize >= sizeof(struct linkedit_data_command))
+            chained = (const void *)ptr;
+        ptr += lc->cmdsize;
+    }
+    if (!chained || !linkedit || chained->datasize < 28) return;
+    // Fixup blob must lie inside __LINKEDIT's file range.
+    if (chained->dataoff < linkedit->fileoff ||
+        chained->datasize > linkedit->filesize ||
+        chained->dataoff - linkedit->fileoff > linkedit->filesize - chained->datasize)
+        return;
+    const uint8_t *fixups = (const uint8_t *)(linkedit->vmaddr + slide +
+                                              (chained->dataoff - linkedit->fileoff));
+    const uint32_t blobSize = chained->datasize;
+    uint32_t version, startsOff, importsOff, symbolsOff, importsCount, importsFormat;
+    memcpy(&version, fixups + 0, 4);
+    memcpy(&startsOff, fixups + 4, 4);
+    memcpy(&importsOff, fixups + 8, 4);
+    memcpy(&symbolsOff, fixups + 12, 4);
+    memcpy(&importsCount, fixups + 16, 4);
+    memcpy(&importsFormat, fixups + 20, 4);
+    if (version != 1) return;
+    // Only the 32-bit dyld_chained_import layout parsed below; other
+    // formats are skipped rather than misparsed.
+    if (importsFormat != 1 /* DYLD_CHAINED_IMPORT */) return;
+    if (startsOff >= blobSize || importsOff >= blobSize || symbolsOff >= blobSize)
+        return;
+    if (importsCount > (blobSize - importsOff) / 4) return;
+
+    // Confirm a CoreText creator is among the imports (bounded strings).
+    size_t pairCount = 0;
+    const STCTPair *pairs = STCoreTextPairs(&pairCount);
+    BOOL anyTarget = NO;
+    for (uint32_t i = 0; i < importsCount && !anyTarget; i++) {
+        uint32_t imp;
+        memcpy(&imp, fixups + importsOff + i * 4, 4);
+        uint32_t nameOff = (imp >> 9) & 0x7FFFFF;
+        if (nameOff >= blobSize - symbolsOff) continue;
+        const char *name = (const char *)(fixups + symbolsOff + nameOff);
+        size_t maxLen = blobSize - symbolsOff - nameOff;
+        if (!memchr(name, 0, maxLen)) continue; // unterminated: skip
+        for (size_t q = 0; q < pairCount; q++)
+            if (strcmp(name, pairs[q].name) == 0) { anyTarget = YES; break; }
+    }
+    if (!anyTarget) return;
+
+    // dyld_chained_starts_in_image: seg_count, then seg_info_offset[].
+    if (blobSize - startsOff < 4) return;
+    uint32_t segCount;
+    memcpy(&segCount, fixups + startsOff, 4);
+    if (segCount == 0 || segCount > nsegs) return;
+    if ((uint64_t)segCount > (blobSize - startsOff - 4) / 4) return;
+
+    for (uint32_t s = 0; s < segCount; s++) {
+        uint32_t segOff;
+        memcpy(&segOff, fixups + startsOff + 4 + s * 4, 4);
+        if (segOff == 0) continue;
+        if (segOff >= blobSize - startsOff) continue;
+        const uint8_t *segInfo = fixups + startsOff + segOff;
+        uint32_t segInfoSize = blobSize - startsOff - segOff;
+        if (segInfoSize < 22) continue;
+        uint32_t declaredSize;
+        uint16_t pageSize, pointerFormat, pageCount;
+        uint64_t segmentOffset;
+        memcpy(&declaredSize, segInfo + 0, 4);
+        memcpy(&pageSize, segInfo + 4, 2);
+        memcpy(&pointerFormat, segInfo + 6, 2);
+        memcpy(&segmentOffset, segInfo + 8, 8);
+        memcpy(&pageCount, segInfo + 20, 2);
+        // Pointer format is irrelevant here: slots are found by value
+        // match on fixup pages, never by decoding the chain encoding,
+        // so arm64e / arm64e-offset / segmented images are all handled
+        // the same safe way.
         (void)pointerFormat;
-        for(uint16_t pg=0;pg<pageCount;pg++){ uint16_t pageStart=*(uint16_t*)(seg+22+pg*2);
-            if(pageStart==0xFFFF) continue;
-            uintptr_t pageBase=(uintptr_t)mh + segmentOffset + (uint64_t)pg*pageSize;
-            uint32_t offset=pageStart;
-            for(int guard=0;guard<10000;guard++){
-                uint64_t *slot=(uint64_t*)(pageBase+offset);
-                uint64_t raw=*slot;
-                BOOL isBind=(raw>>63)&1; BOOL isAuth=(raw>>62)&1;
-                uint32_t next=(raw>>51)&0x7FF;
-                if(isBind){ uint32_t ordinal=raw&0xFFFF;
-                    for(int q=0;q<4;q++) if((int)ordinal==targetOrdinal[q]){
-                        STWriteSlot((void**)slot, targets[q].repl, isAuth);
-                        NSLog(@"[SideStoreTranslator] chained rebound %s auth=%d in %s", targets[q].name, isAuth, imageInfo.dli_fname);
-                    } }
-                if(!next) break;
-                offset += next*4;
-                if(offset>=pageSize) break;
+        if (pageSize != 0x1000 && pageSize != 0x4000) continue;
+        if (declaredSize < 22 || declaredSize > segInfoSize) continue;
+        if ((uint64_t)pageCount > (declaredSize - 22) / 2) continue;
+
+        const struct segment_command_64 *seg = segs[s];
+        if (!STNameEquals(seg->segname, "__DATA") &&
+            !STNameEquals(seg->segname, "__DATA_CONST"))
+            continue;
+        // segment_offset is from the mach header; it must land exactly on
+        // this segment, and every scanned page must stay inside it.
+        uintptr_t segBase = (uintptr_t)(seg->vmaddr + slide);
+        if ((uintptr_t)mh + segmentOffset != segBase) continue;
+        if ((uint64_t)pageCount * pageSize > seg->vmsize) continue;
+
+        for (uint16_t pg = 0; pg < pageCount; pg++) {
+            uint16_t pageStart;
+            memcpy(&pageStart, segInfo + 22 + pg * 2, 2);
+            if (pageStart == 0xFFFF /* DYLD_CHAINED_PTR_START_NONE */) continue;
+            if (pageStart >= pageSize) continue;
+            uintptr_t pageBase = segBase + (uint64_t)pg * pageSize;
+            // Scan the whole fixup page by value; STMaybeRebindSlot
+            // re-validates section membership before any write.
+            for (uint32_t off = 0; off + sizeof(void *) <= pageSize;
+                 off += sizeof(void *)) {
+                STMaybeRebindSlot(mh, slide, (void **)(pageBase + off), imageName);
             }
         }
     }
 }
+
+// Install once, from STTranslationReady, after guest state is confirmed.
+// Iterates already-loaded images directly instead of registering dyld
+// add-image callbacks: no rebind code runs at image-load time, in the
+// host UI, or under the dyld lock. Images loaded later (the sheet's
+// SwiftUI/CoreText stack is already up by first translation) are not
+// rescanned; that is a deliberate safety trade-off for this test build.
 static void STInstallCoreTextRebind(void) {
-    static dispatch_once_t once;
-    dispatch_once(&once, ^{
-        // Covers already-loaded images now and future images on load.
-        _dyld_register_func_for_add_image(STRebindCoreTextInImage);
-        _dyld_register_func_for_add_image(STRebindByName);
-        _dyld_register_func_for_add_image(STRebindChained);
-    });
+    STGuestConfirmed = YES;
+    uint32_t count = _dyld_image_count();
+    if (count > 4096) count = 4096;
+    for (uint32_t i = 0; i < count; i++) {
+        const struct mach_header *header = _dyld_get_image_header(i);
+        intptr_t slide = _dyld_get_image_vmaddr_slide(i);
+        if (!header) continue;
+        STRebindCoreTextInImage(header, slide);
+        STRebindChained(header, slide);
+    }
+    NSLog(@"[SideStoreTranslator] CoreText rebind installed in SideStore guest.");
 }
 
 
@@ -833,6 +977,19 @@ static id STHookAttrInit2(id self, SEL cmd, NSString *string) {
         if (t) string = t;
     }
     return STOriginalAttrInit2(self, cmd, string);
+}
+// NSAttributedString init hooks are also guest-only: installed here, on
+// first confirmed SideStore entry, never from the constructor in the LC
+// host UI. Their bodies additionally gate on STTranslation's guest check,
+// so a later return to host UI in the same process stays untranslated.
+static void STInstallGuestOnlyHooks(void) {
+    if (!STIsSideStoreGuest()) return; // belt and braces: host never arms
+    STInstallCoreTextRebind();
+    STReplaceMethod(NSAttributedString.class, @selector(initWithString:attributes:),
+                    (IMP)STHookAttrInit, (IMP *)&STOriginalAttrInit);
+    STReplaceMethod(NSAttributedString.class, @selector(initWithString:),
+                    (IMP)STHookAttrInit2, (IMP *)&STOriginalAttrInit2);
+    NSLog(@"[SideStoreTranslator] Guest-only hooks installed.");
 }
 typedef NSString *(*STLocalizedMethod)(id,SEL,NSString *,NSString *,NSString *);
 static STLocalizedMethod STOriginalLocalized = NULL;
@@ -1508,11 +1665,10 @@ static void STBootstrap(void) {
                     (IMP)STHookViewDidAppear,
                     (IMP *)&STOriginalViewDidAppear);
     STInstallHostLaunchHook();
-    STInstallCoreTextRebind();
-    STReplaceMethod(NSAttributedString.class, @selector(initWithString:attributes:),
-                    (IMP)STHookAttrInit, (IMP *)&STOriginalAttrInit);
-    STReplaceMethod(NSAttributedString.class, @selector(initWithString:),
-                    (IMP)STHookAttrInit2, (IMP *)&STOriginalAttrInit2);
+    // Deliberately NOT armed here: CoreText slot rebinding and the
+    // NSAttributedString init hooks are host-unsafe (st227 crashed
+    // LiveContainer at launch). They install from STTranslationReady on
+    // first confirmed SideStore-guest entry via STInstallGuestOnlyHooks.
     [NSURLProtocol registerClass:STGuideProtocol.class];
     NSLog(@"[SideStoreTranslator] Hooks armed; earlyPreload=%d storyboard(label=%d cell=%d appearance=%d didAppear=%d guideProtocol=yes)",
           STPreloadedBeforeLC, labelNibHook, cellNibHook, appearanceHook, didAppearHook);
