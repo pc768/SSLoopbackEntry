@@ -726,6 +726,7 @@ static void SSLEMarkProjectPopupShown(void) {
 }
 static __weak UIView *ssleProjectPopupRef = nil;
 static __weak UIScrollView *ssleProjectRowsScroll = nil;
+static __weak UIScrollView *ssleSettingsScroll = nil; // captured in single-pass scan
 static CGFloat ssleProjectRowsBaseHeight = 0; // native content height, without our rows
 static CGFloat ssleProjectRowsAppliedExtended = 0; // contentSize height we last set
 static CGFloat ssleProjectRowsAnchorY = -1; // native top of credits anchor, -1 = none yet
@@ -770,21 +771,91 @@ static void SSLEPatchSheetStrings(void);
         continue;
 #endif
         UIView *btn = [key viewWithTag:0x53534C45];
+        // Single-pass scan (test12): one traversal collects every
+        // signal. The old code ran a full-window tree walk per
+        // marker (settings + ~30 non-settings markers + footer +
+        // diagnostic relabel) every 0.5s, which stuttered scrolling.
+        // While the settings scroll view is being dragged/flung,
+        // skip the scan entirely: page identity cannot change
+        // mid-scroll, and rows already live in the scroll content.
+#ifndef SSLE_NO_LOOPBACK
+        if (ssleSettingsScroll && ssleSettingsScroll.window == key &&
+            (ssleSettingsScroll.isDragging || ssleSettingsScroll.isDecelerating))
+            continue;
+#endif
         int hits = 0;
-        for (NSString *m in markers) {
-            if ([self viewTree:key containsMarker:@[m] depth:0]) { hits++; break; }
-        }
-        // A positively detected non-settings page (other tab, or the
-        // 系统医生 diagnostics page whose "Anisette 服务器" item
-        // false-positives a settings marker) vetoes settings
-        // detection outright: button and rows hide immediately,
-        // no debounce grace.
         BOOL otherPage = NO;
 #ifndef SSLE_NO_LOOPBACK
-        if (hits >= 1 || btn || [key viewWithTag:0x53534C47])
-            otherPage = [self nonSettingsPageVisibleIn:key];
+        {
+            static NSArray<NSString *> *strongMarkers, *otherMarkers, *otherTabs;
+            static dispatch_once_t scanOnce;
+            dispatch_once(&scanOnce, ^{
+                strongMarkers = @[@"设置与系统中心", @"配对与已配对设备",
+                    @"清除数据缓存", @"自定义并管理你的侧载体验",
+                    @"SETTINGS & SYSTEM CENTER", @"Pairing & Paired Devices",
+                    @"Clear Data Cache", @"Customize & manage your sideloading"];
+                otherMarkers = @[@"已启用", @"全部刷新", @"查看应用 ID",
+                    @"距离到期还有", @"添加源", @"浏览源", @"精选应用",
+                    @"配对与后台隧道", @"根证书", @"已安装的应用程序",
+                    @"统一主 ID 标准", @"运行诊断", @"系统医生",
+                    @"Refresh All", @"View App IDs", @"Add Source",
+                    @"Browse Sources", @"Root Certificate",
+                    @"Installed Applications", @"RUN DIAGNOSTICS",
+                    @"欢迎使用 SideStore", @"开始使用", @"个人签名",
+                    @"设备配对", @"Welcome to SideStore", @"Get Started"];
+                otherTabs = @[@"概览", @"修复问题", @"浏览", @"我的应用",
+                    @"Overview", @"Fixes", @"Browse", @"My Apps"];
+            });
+            BOOL strongHit = NO, weakHit = NO, otherHit = NO;
+            BOOL settingsTab = NO, otherTab = NO;
+            UIScrollView *bestScroll = nil; CGFloat bestArea = 0;
+            NSMutableArray<UIView *> *stack = [NSMutableArray arrayWithObject:key];
+            while (stack.count) {
+                UIView *v = stack.lastObject; [stack removeLastObject];
+                if (v.tag == 0x53534C45 || v.tag == 0x53534C47 ||
+                    v.tag == 0x53534C49) continue;
+                if (v.hidden || v.alpha <= 0.01) continue;
+                if ([v isKindOfClass:UIScrollView.class] && v != key) {
+                    UIScrollView *sv = (UIScrollView *)v;
+                    CGFloat area = sv.bounds.size.width * sv.bounds.size.height;
+                    // Vertical page scroll only: exclude horizontal
+                    // tab pagers (content wider than bounds).
+                    if (sv.bounds.size.width > 200 &&
+                        sv.bounds.size.height > 200 &&
+                        sv.contentSize.width <= sv.bounds.size.width + 1 &&
+                        area > bestArea) { bestArea = area; bestScroll = sv; }
+                }
+                NSString *text = nil;
+                if ([v isKindOfClass:UILabel.class]) text = ((UILabel *)v).text;
+                if (!text && [v isKindOfClass:UIButton.class])
+                    text = ((UIButton *)v).currentTitle;
+                NSString *acc = v.accessibilityLabel;
+                for (NSString *t in @[text ?: @"", acc ?: @""]) {
+                    if (!t.length) continue;
+                    if (!strongHit) for (NSString *m in strongMarkers)
+                        if ([t containsString:m]) { strongHit = YES; break; }
+                    if (!weakHit && ([t containsString:@"Anisette 服务器"] ||
+                        [t containsString:@"Anisette Servers"])) weakHit = YES;
+                    if (!otherHit) for (NSString *m in otherMarkers)
+                        if ([t containsString:m]) { otherHit = YES; break; }
+                    if (v.accessibilityTraits & UIAccessibilityTraitSelected) {
+                        NSString *trim = [t stringByTrimmingCharactersInSet:
+                            NSCharacterSet.whitespaceAndNewlineCharacterSet];
+                        if ([trim isEqualToString:@"设置"] ||
+                            [trim isEqualToString:@"Settings"]) settingsTab = YES;
+                        else if ([otherTabs containsObject:trim]) otherTab = YES;
+                    }
+                }
+                [stack addObjectsFromArray:v.subviews];
+            }
+            if (bestScroll) ssleSettingsScroll = bestScroll;
+            // Strong settings markers win over other-page markers
+            // (settings itself may contain e.g. FAQ rows); the weak
+            // Anisette marker alone never beats a diagnostics veto.
+            otherPage = otherTab || (otherHit && !strongHit && !settingsTab);
+            hits = (!otherPage && (strongHit || weakHit || settingsTab)) ? 1 : 0;
+        }
 #endif
-        if (otherPage) hits = 0;
         BOOL shouldShow = (hits >= 1);
         // Debounce hiding: a transient marker miss (scrolling, relayout
         // while translating) must not remove and recreate the button.
@@ -794,7 +865,8 @@ static void SSLEPatchSheetStrings(void);
         if (!shouldShow && btn && ssleHideCount <= 3) shouldShow = YES;
         if (!shouldShow) {
 #ifndef SSLE_NO_LOOPBACK
-            [self maintainProjectRowsIn:key markers:markers];
+            UIView *rows0 = [key viewWithTag:0x53534C47];
+            if (rows0) [self removeProjectRows:rows0];
 #endif
             NSMutableArray<UIView *> *stack = [NSMutableArray arrayWithObject:key];
             while (stack.count) {
@@ -840,14 +912,17 @@ static void SSLEPatchSheetStrings(void);
                 [self ensureProjectRowsIn:key markers:markers];
                 [self maybeShowProjectPopupIn:key];
             } else {
-                [self maintainProjectRowsIn:key markers:markers];
+                UIView *rows = [key viewWithTag:0x53534C47];
+                if (rows) [self removeProjectRows:rows];
             }
 #endif
         }
         ssleBadgeFixed = NO;
         ssleIconFixed = NO;
 #ifndef SSLE_NO_LOOPBACK
-        [self relabelDiagnosticIn:key depth:0];
+        static int ssleRelabelTick = 0;
+        if ((++ssleRelabelTick % 4) == 0)
+            [self relabelDiagnosticIn:key depth:0];
 #endif
 #ifndef SSLE_NO_TRANSLATE
         ssleAutoTranslateFound = 0;
@@ -1337,9 +1412,10 @@ static NSTimeInterval ssleLastProbe = 0;
             } else if ([t containsString:@"LocalDevVPN 未启用"] ||
                        [t containsString:@"回环未连接"] ||
                        [t containsString:@"回环已连接（"]) {
-                label.text = ssleLoopbackOK == 1
+                NSString *want = ssleLoopbackOK == 1
                     ? [NSString stringWithFormat:@"回环已连接（%@ 通）", SSLELoopbackIP()]
                     : @"回环未连接：请连接回环";
+                if (![label.text isEqualToString:want]) label.text = want;
                 if (ssleLoopbackOK == 0) ssleSawDiagnosticFail = YES;
                 [self maybePromptAirplane];
             } else if ([t isEqualToString:@"检测到问题"] && ssleLoopbackOK == 1 && !ssleBadgeFixed) {
@@ -2422,74 +2498,34 @@ static const CGFloat kSSLEProjectRowsBottomPad = 24;
 
 - (void)positionProjectRows:(UIView *)container
                    inScroll:(UIScrollView *)scroll {
-    if (!ssleProjectRowsNativeY)
-        ssleProjectRowsNativeY =
-            [NSMapTable weakToStrongObjectsMapTable];
-    // Re-derive the native base height when contentSize is not the
-    // extended height we last applied (native content grew/shrank, or
-    // SwiftUI relayout reset it). Recognizing our own extension by its
-    // exact height keeps mode switches from inflating the base.
-    if (scroll.contentSize.height > 0 &&
-        fabs(scroll.contentSize.height -
-             ssleProjectRowsAppliedExtended) > 1) {
-        // Only accept a smaller/reset native height. A larger
-        // contentSize is SwiftUI counting our container/extension;
-        // accepting it as the new base inflates contentSize every
-        // tick (infinite blank scrolling, rows pushed out of reach).
-        if (ssleProjectRowsAppliedExtended <= 0 ||
-            scroll.contentSize.height < ssleProjectRowsAppliedExtended)
-            ssleProjectRowsBaseHeight = scroll.contentSize.height;
-    }
-
-    UIView *anchor = [self creditsAnchorChildInScroll:scroll];
-    if (anchor) {
-        ssleProjectRowsAnchorY = [self nativeYOfProjectRowsView:anchor];
-    }
-    CGFloat extended;
-    if (ssleProjectRowsAnchorY >= 0) {
-        // Anchored: container where the credits card natively sits,
-        // anchor and everything at/below it shifted down past it.
-        CGFloat shift = kSSLEProjectRowsHeight + kSSLEProjectRowsTopPad;
-        ssleProjectRowsShift = shift;
-        for (UIView *v in [scroll.subviews copy]) {
-            if (v == container || [self isScrollIndicatorView:v])
-                continue;
-            CGFloat native = [self nativeYOfProjectRowsView:v];
-            if (native >= ssleProjectRowsAnchorY - 1) {
-                [ssleProjectRowsNativeY setObject:@(native) forKey:v];
-                if (fabs(v.frame.origin.y - (native + shift)) > 1) {
-                    CGRect f = v.frame;
-                    f.origin.y = native + shift;
-                    v.frame = f;
-                }
-            } else if ([ssleProjectRowsNativeY objectForKey:v]) {
-                // Moved above the anchor by a relayout: unshift it.
-                [ssleProjectRowsNativeY removeObjectForKey:v];
-                if (fabs(v.frame.origin.y - native) > 1) {
-                    CGRect f = v.frame;
-                    f.origin.y = native;
-                    v.frame = f;
-                }
-            }
-        }
-        CGRect f = container.frame;
-        f.origin.y = ssleProjectRowsAnchorY;
+    // Test12: rows append at the end of the settings scroll
+    // content and scroll with the page. No anchor shifting of
+    // SwiftUI subviews (invisible on 3.8.15) and no base-height
+    // re-derivation from an already-extended contentSize (that
+    // inflated every tick: infinite blank scrolling, rows pushed
+    // out of reach). Base is captured once at creation; only a
+    // native shrink below base re-bases.
+    if (ssleProjectRowsBaseHeight <= 0)
+        ssleProjectRowsBaseHeight = scroll.contentSize.height;
+    else if (scroll.contentSize.height > 0 &&
+             scroll.contentSize.height < ssleProjectRowsBaseHeight - 1 &&
+             fabs(scroll.contentSize.height -
+                  ssleProjectRowsAppliedExtended) > 1)
+        ssleProjectRowsBaseHeight = scroll.contentSize.height;
+    CGFloat width = scroll.bounds.size.width - 32;
+    CGRect f = CGRectMake(16, ssleProjectRowsBaseHeight + kSSLEProjectRowsTopPad,
+                          width, kSSLEProjectRowsHeight);
+    if (!CGRectEqualToRect(container.frame, f)) {
         container.frame = f;
-        extended = ssleProjectRowsBaseHeight + shift;
-    } else {
-        // No anchor ever found: original bottom placement.
-        if (ssleProjectRowsShift > 0)
-            [self restoreShiftedProjectRowsViews];
-        CGRect f = container.frame;
-        f.origin.y = ssleProjectRowsBaseHeight + kSSLEProjectRowsTopPad;
-        container.frame = f;
-        extended = ssleProjectRowsBaseHeight + kSSLEProjectRowsTopPad +
-                   kSSLEProjectRowsHeight + kSSLEProjectRowsBottomPad;
+        [self layoutProjectRows:container width:width];
     }
-    [self layoutProjectRows:container width:scroll.bounds.size.width - 32];
+    if (container.layer.zPosition != 9999) container.layer.zPosition = 9999;
+    CGFloat extended = ssleProjectRowsBaseHeight + kSSLEProjectRowsTopPad +
+                       kSSLEProjectRowsHeight + kSSLEProjectRowsBottomPad;
     if (fabs(scroll.contentSize.height - extended) > 1) {
         CGSize cs = scroll.contentSize;
         cs.height = extended;
+        if (cs.width <= 0) cs.width = scroll.bounds.size.width;
         scroll.contentSize = cs;
     }
     ssleProjectRowsAppliedExtended = extended;
@@ -2502,7 +2538,8 @@ static const CGFloat kSSLEProjectRowsBottomPad = 24;
     UIView *container = [key viewWithTag:0x53534C47];
     UIScrollView *scroll = container
         ? (UIScrollView *)container.superview
-        : [self settingsScrollViewIn:key markers:markers];
+        : (ssleSettingsScroll.window == key ? ssleSettingsScroll
+           : [self settingsScrollViewIn:key markers:markers]);
     if (!scroll || ![scroll isKindOfClass:UIScrollView.class]) return;
     if (!container) {
         // Drop any stale container left in another scroll view,
