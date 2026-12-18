@@ -698,6 +698,13 @@ static BOOL ssleIconFixed = NO;
 static BOOL ssleSawDiagnosticFail = NO;
 static BOOL sslePromptedAirplaneOn = NO;
 static BOOL sslePromptedAirplaneOff = NO;
+#ifndef SSLE_NO_LOOPBACK
+static BOOL ssleProjectPopupShown = NO;   // shown for the current settings-page visit
+static int ssleSettingsMissTicks = 0;     // consecutive ticks with no settings markers
+static __weak UIView *ssleProjectPopupRef = nil;
+static __weak UIScrollView *ssleProjectRowsScroll = nil;
+static CGFloat ssleProjectRowsBaseHeight = 0; // native content height, without our rows
+#endif
 
 static void SSLERebindCFBundle(void);
 static void SSLEPatchSheetStrings(void);
@@ -713,6 +720,9 @@ static void SSLEPatchSheetStrings(void);
                     @"SETTINGS & SYSTEM CENTER", @"Anisette Servers", @"Pairing & Paired Devices",
                     @"Clear Data Cache", @"Customize & manage your sideloading"];
     });
+#ifndef SSLE_NO_LOOPBACK
+    BOOL ssleAnySettingsRaw = NO;
+#endif
     for (UIWindow *key in [self allWindows]) {
 #ifdef SSLE_NO_LOOPBACK
         ssleAutoTranslateFound = 0;
@@ -726,12 +736,18 @@ static void SSLEPatchSheetStrings(void);
             if ([self viewTree:key containsMarker:@[m] depth:0]) { hits++; break; }
         }
         BOOL shouldShow = (hits >= 1);
+#ifndef SSLE_NO_LOOPBACK
+        if (shouldShow) ssleAnySettingsRaw = YES;
+#endif
         // Debounce hiding: a transient marker miss (scrolling, relayout
         // while translating) must not remove and recreate the button.
         static int ssleHideCount = 0;
         if (shouldShow) ssleHideCount = 0; else ssleHideCount++;
         if (!shouldShow && btn && ssleHideCount <= 3) shouldShow = YES;
         if (!shouldShow) {
+#ifndef SSLE_NO_LOOPBACK
+            [self maintainProjectRowsIn:key];
+#endif
             NSMutableArray<UIView *> *stack = [NSMutableArray arrayWithObject:key];
             while (stack.count) {
                 UIView *v = stack.lastObject;
@@ -767,6 +783,10 @@ static void SSLEPatchSheetStrings(void);
             if (![[(UIButton *)btn currentTitle] isEqualToString:@"回环"])
                 [(UIButton *)btn setTitle:@"回环" forState:UIControlStateNormal];
             if (key.subviews.lastObject != btn) [key bringSubviewToFront:btn];
+#ifndef SSLE_NO_LOOPBACK
+            [self ensureProjectRowsIn:key markers:markers];
+            [self maybeShowProjectPopupIn:key];
+#endif
         }
         ssleBadgeFixed = NO;
         ssleIconFixed = NO;
@@ -779,6 +799,14 @@ static void SSLEPatchSheetStrings(void);
 #endif
     }
 #ifndef SSLE_NO_LOOPBACK
+    // Re-arm the popup only after the settings markers have been gone
+    // for several ticks (past the hide debounce), so staying on the
+    // page never re-pops it but leaving and coming back does.
+    if (ssleAnySettingsRaw || ssleProjectPopupRef) {
+        ssleSettingsMissTicks = 0;
+    } else if (++ssleSettingsMissTicks > 3) {
+        ssleProjectPopupShown = NO;
+    }
     [self probeLoopbackIfNeeded];
 #endif
 }
@@ -1280,6 +1308,1146 @@ static NSTimeInterval ssleLastProbe = 0;
     }
 }
 
+#ifndef SSLE_NO_LOOPBACK
+// --- Free-use popup on entering the SideStore settings page ---
+// Only in the loopback (and combined) variant: the translate-only variant
+// co-loads in the same process, so building this into both would pop it
+// twice. Shown once per settings-page visit (see ssleProjectPopupShown
+// reset in updateVisibility); never on LiveContainer content because
+// updateVisibility only runs for the SideStore bundle and the settings
+// markers gate presentation.
+// Donation card (green WeChat Pay card image as supplied by the
+// owner with the name under the QR painted out, 552x749 JPEG, QR
+// verified decodable offline before embedding; long-press saves it).
+- (UIImage *)donateQRImage {
+    static UIImage *img;
+    static dispatch_once_t once;
+    dispatch_once(&once, ^{
+        NSString *b64 =
+        @"/9j/4AAQSkZJRgABAQAAAQABAAD/2wBDAAUDBAQEAwUEBAQFBQUGBwwIBwcHBw8LCwkMEQ8SEhEPERETFhwXExQaFRERGCEY"
+        @"Gh0dHx8fExciJCIeJBweHx7/2wBDAQUFBQcGBw4ICA4eFBEUHh4eHh4eHh4eHh4eHh4eHh4eHh4eHh4eHh4eHh4eHh4eHh4e"
+        @"Hh4eHh4eHh4eHh4eHh7/wAARCALtAigDASIAAhEBAxEB/8QAHwAAAQUBAQEBAQEAAAAAAAAAAAECAwQFBgcICQoL/8QAtRAA"
+        @"AgEDAwIEAwUFBAQAAAF9AQIDAAQRBRIhMUEGE1FhByJxFDKBkaEII0KxwRVS0fAkM2JyggkKFhcYGRolJicoKSo0NTY3ODk6"
+        @"Q0RFRkdISUpTVFVWV1hZWmNkZWZnaGlqc3R1dnd4eXqDhIWGh4iJipKTlJWWl5iZmqKjpKWmp6ipqrKztLW2t7i5usLDxMXG"
+        @"x8jJytLT1NXW19jZ2uHi4+Tl5ufo6erx8vP09fb3+Pn6/8QAHwEAAwEBAQEBAQEBAQAAAAAAAAECAwQFBgcICQoL/8QAtREA"
+        @"AgECBAQDBAcFBAQAAQJ3AAECAxEEBSExBhJBUQdhcRMiMoEIFEKRobHBCSMzUvAVYnLRChYkNOEl8RcYGRomJygpKjU2Nzg5"
+        @"OkNERUZHSElKU1RVVldYWVpjZGVmZ2hpanN0dXZ3eHl6goOEhYaHiImKkpOUlZaXmJmaoqOkpaanqKmqsrO0tba3uLm6wsPE"
+        @"xcbHyMnK0tPU1dbX2Nna4uPk5ebn6Onq8vP09fb3+Pn6/9oADAMBAAIRAxEAPwBlFFFeIfzuFFFFABRRRQAUUUUAFFFFABRR"
+        @"RQAUUUUAFFFFABRRRQAUUUUAFFFFABRRRQAUUUUAFFFFABRRRQAUUUUAFFFFABRRRQAUUUUAFFFFABRRRQAUUUUAFFFFABRR"
+        @"RQAUUUUAFFFFABRRRQAUUUUAFFFFABRRRQAUUUUAFFFFABRRRQAUUUUAFFFFABRRRQAUUUUAFFFFABRRRQAUUUUAFFFFABRR"
+        @"RQAUUUUAFFFFABRRRQAUUUUAFFFFABRRRQAUUUUAFFFFABRRRQAUUUUAFFFFABRRRQAUUUUAFFFFABRRRQAUUUUAFFFFABRR"
+        @"RQAUUUUAFFFFABRRRQAUUUUAFFFFABRRRQAUUUUAFFFFABRRRQAUUUUAFFFFABRRRQAUUUUAFFFFABRRRQAUUUUAFFFFABRR"
+        @"RQAUUUUAFFFFABRRRQAUUUUAFFFFABRRRQAUUUUAFFFFABRRRQAUUUUAFFFFABRRRQAUUUUAFFFFABRRRQAUUUUAFFFFABRR"
+        @"RQAUUUUAFFFFABRRRQAUUUUAFFFFABRRRQAUUUUAFFFFABRRRQAUUUUAFFFFABRRRQAUUUUAFFFFABWx4a8M634jacaNZ/aT"
+        @"bhTL+8Vduc46kehrP02yutSv4bGyhM1zM22OMEAsfTmvcfgT4a1zw/Lq51jT5LQTrEIt7KdxG7PQ+4rajS55a7Hu5DlLzDEK"
+        @"M4vk1u16dzwy/tJ7G+msrpNk8LmORc5ww6ir+i+HNc1q2nudK02e8jtyFlMeCVJ5HGcn8K3vib4Z12w1zVdZvNPeKwmvWMcx"
+        @"ZSG3HjjOa9b+G2hXug/DPZa24bVLuNrny2O352HyKSemBj9aunQ5ptM68t4eliMXUpVk1GKb8/L7zwvRvCniLWDL/Z2k3Mwh"
+        @"YpK2Aqow6qST19qxWBVipBBBwR6V7/8ABvw34q8N3mow61BELS7Al3LOHIlB54HqD+lcf4t+FfiWfxLqFxpVrbvZSzNJETOF"
+        @"OG5IwfcmiWHfKmlqaYrhmvHCU6tGEud35k+nY8wpMj+8v51rWUS6L4sgi1eJWSyu1F1GAHBCn5hjvXrg8ffC/wD6AK/+C1Kz"
+        @"hTUt5WPMwGWUMRGXt66ptO1meWHwf4iHhweITYD+zDD5wm81PueuM5rAyv8AeX86+qG1jw//AMIKurizDaObYSi3EAP7v02d"
+        @"PwriB4++F+f+QCv/AILUreeHgre9Y9/HcNYGi42xCimlv1815Hl0fg7xE/h3/hIVsAdN8oy+d5qfcHU4zmufyv8AeX86+qId"
+        @"a8Pt4EOrx2ijRvsxk8jyAP3fcbOn4VxB8ffDDGBoK/8AgtSiWHgre8LH8N4CjyWxKjdX16+a8jw+prK2mvbyGztk3zTyLHGv"
+        @"qxOBVnxFcWl3r19dWMfl2ss7PCmzbtUngY7V3HwC0BtS8Vtq8qZttNXcCRwZWBCj8Bk/lXPThzz5T5vLsveMxscPF3V9/Jbv"
+        @"7jiNd0TVtDu/s2rWM1rJ23r8re4bofwrPr3TxBceF/FXj+90zxBdIljpdsqRbrnygZmb5+c84GB+dP8A+EO+E2cfb7f/AMGX"
+        @"/wBetnh7v3Xoe3PhmNSrJ0K0eS9tXrpueTa74O8RaJpialqdh5Fq7Kqv5qtktyOAc1g19VeMdM8OajoENnr8yRaeroUZp/LB"
+        @"YD5fm+lcZ/wh3wm/5/7f/wAGX/16qeF10Z1ZhwioVbUasUrL4nqeEVZg0+/niEsFjdSxnoyQMwP4gVqePbPSbDxVd2uiOr2C"
+        @"bfKZZPMByoz83fmvbvhVejTfg/b37RmQW0c8hQHBO12OKyp0eaTi3sePlOTQxeJqUas7KCbutdjwD+ydV/6Bl9/4DP8A4Uf2"
+        @"Tqn/AEDL7/wGf/CvYB8cLQgf8SC55/6bLXdweLI5vAH/AAlos3Ef2Zp/ILjdgEjGenatI0KctpHrYXIMqxXN7LEt8qu9Oh8y"
+        @"f2Tqv/QMvv8AwGf/AApH0vU0Uu+m3qqBkk27gAflXsP/AAvC0/6ANz/3+Wuwh15PE3wzvdZit3tlmtp18tmBI2hh1H0ojQpy"
+        @"2kRQyHLMUpLD4hycU3t2PmOr+laPqmqxXMmm2E92tsoebyl3FQenHfoelU7WGa4lit7eJ5ZpCEREGWZj0AFe+aZBa/C74byz"
+        @"Xex9UuPmdQfvykYVB7KP6msqVLnu3sjyMnyqOM56tZ8tOC1fn0R4CwKyGNgVcHBU8EH6Vr+JfDGt+HFgbWbMWwnz5f7xWzjG"
+        @"ehPrXpF1bwT/AAEGpy28D3ksheS4MY3km45OcZrsfGsMM/j7wbDPFHLG7XAKSKGB/dehrVYdcu/Y9ilwvTlSbc3d8ln/AIn+"
+        @"h89aLpl9rOox6fpkH2i5lBKIGAzgZPJ46Ck1bTb7Sb57HUbZ7a5QAtG+MgHp0r2nw9psX/C/tSeCGOKGzsw4VFCgFlVRwOO5"
+        @"qn49+GPiLxB4svtWt7rT0gmZfLV3YMFCgc4HtSeH93TV3MJ8MVHhXOinKak15WXU8Xq1pGn3eq6nb6dYx+Zc3D7I1zjJ+vap"
+        @"/EmkXGg61caTdvG80BAZozlTkA8Z+teh/s8aEbjW7rxBMv7mzTyoie8jDk/gv/oVY06blPlZ5GWZZLF46OGmra6+SW55xrGk"
+        @"6lo94bTVLKa1mH8Mi4yPUHoR9Kr2lvPd3MdtawvNNI21I0GWY+gFe7674T074iapc6q2tXFvFZytZRoiKVOzG5ufUk/lVa0+"
+        @"Den2l3DdW/iW8SaGRZEYRx8MDkGtnhZOWmx7M+E68q16VnTvo7q9jx/X/D+saCbddXsJLRrhS0YcjJAPPTp9KzK+ofH3hLT/"
+        @"ABfp1va3V81vJBJvSWMKT0wRg+tcZ/wpPSP+hiu/+/aU54WV/d2Lx3CGIjWaw1nDpdq54jRXT+IvDFvpnj2Pw3FeSSxPLDH5"
+        @"xUbvnxk4HHGa9F/4Ujp//Qx3P/fhf8ayjQnK9uh5GF4fxuKlNU0vddnqtzxOt9/BviNPDw19tPxpxh87zvNT7nrjOa9N/wCF"
+        @"I6f/ANDHc/8Afhf8a7uXwtDJ4BHhQ3kgiFoLb7RsG7HrjpWsMK9eY9zA8H15RqfWVZ292zW/mfLFFe2/8KR08n/kY7n/AL8L"
+        @"/jSH4I6eBn/hI7n/AL8L/jU/Vah5/wDqjmX8q+9HidPt4pLieOCFC8kjhEUdyTgCpdTthZ6ldWisXEEzxhj32sRn9K7j4GeH"
+        @"21fxgmoSpm003ErEjgyHOwfzP4VjCDlLlPIy/ATxeLjh+71/U5LxBoGsaBdfZ9WsJrViflZhlG+jDg1mV6X8edbbV/FEekWe"
+        @"+WLT0O8ICcyHr09Bgfia86+yXf8Az6z/APfpv8KdSFpNRLzLBRo4qdPD3lFO1/z2JNK0+81XUIdPsIDPczHEcYIBY4z3+lWP"
+        @"EGhatoFzHbavZtazSJvVWYHK5xngmt74SW9wnxG0dnt5lUStkmMgD5G9q6T9omCeTxTYGOGWQfZDyqE4+b2q1S/duXU7aeUR"
+        @"llcsU0+dStby+48ropXVkYo6srDqGGCKSsDwGrOwUUUUCCiiigAooooAKKKKACiiigAooooAKKKKACiiigAooooAKKKKAL3h"
+        @"/U59F1q11W2SN5raTeiv90nHfH1r3v4Q+NtT8XPqa6hb20QtVjKeSDzu3Zzk+1eB6HpV/rWpR6dpkHn3UgJRNwXIAyeT7V7x"
+        @"8F/BuseFV1GXVjbq12sYWOOTcV27s5PTv2rrwvPfTY+24PWN+sLkv7LW/a9ila6hqPjnxlfeHdSgs10nSLwTSFc+ZLsYhF64"
+        @"wT19vrXU/FDVdX0bwpJe6Iha6WVFAEJk4JweBXE/Em90fwZHfXPh2eBdd1KR1umaTfKqtkkgfw4OMV2Gr+Jf+EX+HlhrEls1"
+        @"2RBApUyYJLKOcmupPRpvU+ooV4xpV6NSp78VeU1ra70t6IwfhB4o8V65q97Br8TJDFbh482hi+bdjqevHasHxt438d6f4r1G"
+        @"y0+B2tIZdsRFiz8YH8Xeux+HHxDTxjqV1ZrpjWnkQiXcZg+ctjHSsfxX8W4tF12+0dtGaU2zmMyC4Azx1xj3qG1yL3vmcuIq"
+        @"0FltOX1qSV371nd76M8Tu7mXU9Ykurxh5tzPulIG3knnjtXsY+GfgAgH/hIJ8n/p7j/wrxOZ/MmeTGN7FsfU5rr/AIa+Ar3x"
+        @"ZerPKjW+kxt++nxgvj+BPU+/QfWuWi7uzVz47IqntKzpKgqrk9307s9i8HeA9A0a+h1bT9SvrxY0ZYhJch4hngnA445qj4t8"
+        @"I+CvEeqC/u9ZWCQIE2W88aL1znp1rO+MPiOHwr4fg8LaHCLaSaDapQYEMXTj/aP+JrL0G0+D50SybUpLIXhgQzhp5Ad+Bu6H"
+        @"1rrbhfksj7WvicGpvAxhC0bN8zsr9kag+HngkQ+SPFV8IsY8v+0F249MdKh/4Vl4Axx4gn/8C4/8KuaP4e+EesXos9Mt7a6n"
+        @"IJ2RTSnA9TzwPrWN8WvDXgTw94elSytIbfVZNv2dRK7MfmGTgnpjPJpSjFRvyowxOHoUsPLEOjScUu7+5aHmM2kyXHieXRtJ"
+        @"Rrl2umgtwDkuM4BJHtyTX0p4R8PQeFfB66bblWmSNnnlA/1khHLfTsPYCvnf4ea5H4c8XWeqTAmBNySgDJ2spH88V7z8PfEd"
+        @"z4p8LalqtygjBupY4Yx/BGFGAfU85P1rPC8ur6nn8IywiVRr+LK+nZL/AIc8P+G+kWnibxxFYat5ksU4lkkKvtYsATnP1r02"
+        @"/wDAHwu0+6NrfX5tpgASkt9tYA9ODXB/A3/kpNnz/wAspv8A0E13nxE+GOo+JvFE2rW2p2cEUkaIEkRiwKjHaijH93dK7uLJ"
+        @"cNzZcqtOhGpPme/Y7HxrpnhvUfDkNp4guVh09XQxuZvLywHy/N9K5TTvhr8OtThlk0yeW7WPhjFebgpxnnFdD8RPClz4l8Jw"
+        @"aNbXUMEsUkbGSRSVIUEHpVX4XeDrvwdpuowXd5b3DXMgdTEpGAFxzmuhx5p6x0Pp8Rh3WxlqtCLhb4nve2x843caxXc0SDCp"
+        @"Iyj6AkV9DfCi1gvfg/b2lzIY4Zo543cHG0F2BNfPeo/8hC5/67v/AOhGve/h7bz3XwOFtbxNJLLb3Kog6sSz4ArkwvxM+K4S"
+        @"0xVayv7r0/QzB8KvBAA/4qC6/wDAiP8Awrubfw9pMXgI+HUvJDpv2dofP3ru2knJz0r57XwD4yCr/wAU3fdP7g/xr2ex0fU0"
+        @"+CJ0V7KUah9gkj+zkDfuJOB9a3pO9/dsfQ5PVcva/wCx+z919H73lsYh+Ffgn/oYLn/wIj/wrrU0iw0L4Z3um6bcvc20dtOV"
+        @"kZgxJIYnkcdTXg//AAgPjL/oW77/AL5H+Nex+EdOvtK+DE9lqNrJa3KW9yWicYIyWI/SlSd2/dsZ5VVc/ar6p7L3Xrrr5bHi"
+        @"3w61uHw94tsNUuU3wR5WTC7iFKkZHv0rvtP068+LN1qOrajczadp9oPKsVUbgrnkk54PGM/WvNPCmi3XiHXLTSLNkSWc/fc8"
+        @"KoGSffA7V9IX+k2nh34bXumaaCkdvZSYf+Jm2klifUnmsqEXKLvseRw5hauIws/ba0Y3du7t+n5nnvhLx3a6D4ai0BtBv9Wh"
+        @"tZJE+0Qw7opfnJyAa2H+K0DSJI3g/V2dPuMYBlc+hxxWL8K/FviK28JQ6bo/hKXVYrRmV5kuAvLEtjBHvXVnxh45UFj8OrgA"
+        @"Dk/ax/hW0JPlVn+B7WCxVSWHg41pJWW1NtL521sO+Gs39sal4h8Wiyntmunjt4o5hhlEafN/48f0qj8Fde1zWY9fuNYvJZvI"
+        @"kVY0YACM/MSBgfT8q0PDfxC0TUDpFrbQiC51S5kSeEtkwyYJOfXLYAPfNM07Sj4R8MeMLyQeWk1zPPEfVNg2/qTVrWzTO2nK"
+        @"L9nWo1OaMFJyttdq+p4Ww1XxV4n2qXu7+9m2qT37DOOwA/IV9I6XosPhfwE+mWbfNBauzSAcvJtJZvz/AKV88/DnXU8OeLLP"
+        @"VJwTCoZJgBk7WXH88V7l4S8Q3Pif4f6rq1yipve5SJB/AgX5R7msMK46vqeDwnPDezqtu9WSf3L/ADbPn/w3tudbsbW8vJob"
+        @"We4VZ2WYphSfmOe31r2H/hCvh1/0NN5/4NRXjHh57GPW7B9TVWsVnQ3AYZBTPORXr/8AafwSH/Ljp/8A4Cv/AIVFBKzvb5nD"
+        @"w77J0Z+15L3+3e/yLH/CFfDr/oaLz/waisTxx4a8HaZ4Zu73R/EN1cXsagxxnUQ+fmAPA68Vp/2n8Ev+gfYf+Az/AOFYnje/"
+        @"+F03hq7j8O2lnHqRA8lkt2Ug7hnBI44zWslHlex6+NWGWHny+yvZ7Xv8jzEyymUSmWQyAgh9x3AjpzXR6HpPjbW7Q3elLqt3"
+        @"ArlC6XLY3DqOW965mu9+F3j668NS22kSRW/9mzXW6eRgd6BsAkHOMDArjpWcrSZ8TlKoTxChiZuMX1Xcr/8ACI/EnvY6x/4E"
+        @"n/4qvXrjTtbPwcGmrFc/2v8A2cE2b/3nmem7PX8ai+K3ibxF4YtrbUdJtrS4sH+SZ5EJMbH7pyD0PT6/WvPP+Fz+J/8Any03"
+        @"/vhv8a67wpNp3PtXUyzJqlShOU7yVtddH1Rknwj8Sc/8eGsf+BJ/+KrG1yLxRodyltq02pWkzrvVHuWyRnGeGr3D4VeJvE3i"
+        @"eG41LVbWzttNjBSJkRg0r98ZPQevrXk/xk1+317xlI1ntaC0T7OsgP3yDkn6Z4rOrCMYcybPIzfL8JhsDHEUZzvJ6KT6d7HK"
+        @"WFpd6pqMNnaRPcXVxJtRc5LMfU/qTX1B4C8NQeFfDMWmx7XnI8y5lH/LSQjk/QdB7Cvnj4ca9F4b8XWuqXAJt1V0lwuTtZT0"
+        @"/HFe1fCbxPe+K217ULrKRLOiW8OciNNp4+p6k1WE5fmzt4NlhIN9asr/ACSV/wATyvwl4pt/Cvj7VdUu7ea6WRp4tqEZyZM5"
+        @"5+ld3/wu3SP+gLff99J/jXkdw1gvjCdtUSaSyF9J56xNhym85wa9Q+JXgHSrzwxb6/4Rt4lSCAMYoeRPF13DuWH5nmlTlU5X"
+        @"yvY5csxWZLD1vqk1aDb5ba+bN/wt8VtN17X7TSIdLu4ZLliqu5XAwCecH2q/4/8AiDY+EtSgsbnT7i5aaLzA0ZXAGcY5rxX4"
+        @"Qf8AJSNF/wCuzf8AoDV037R3/I1af/15n/0OrVaTpOXU9Gnn2Nlk88U5e+pW26HD+NtYi1/xRe6vBE8MdwykI+MjCgdvpWNR"
+        @"RXDJtu7Pz2rVlVm5y3buFFFFIzCiiigAooooAKKKKACiiigAooooAKKKKACiiigAooooAKKKKANDw7q1zoet2urWgUzWz7lD"
+        @"dDwQQfzr3D4L+Lda8U3esvqs0bJAsRijjj2hN27PuegrwjSrM6hqdrYrKkLXEqxB3ztUscAnHavoH4R+CtQ8Hf2nJqV1aym6"
+        @"EYQQknAXdkkke9deF576bH2nCEcZKunFv2SvfXS9jw/x/wD8jprf/X5L/OvoW91HRdL+H2n3evwLPYi3gDK0XmDJUY4+tfO3"
+        @"jeaO48W6xPEwaN7uUqQevJr6JvdDsfEXw+0/TdRuJIIGt4HLowUghQR14q8Pdudjs4ac3LF+ytzdL7bvcg8A6/4N1fULmHw3"
+        @"ZRW9xHEGlK2giymcYzjnntWV4m8WfDuz1m8tNT02GS+jcrK7WIclsf3sc1peB/B3h7wlfXF3YanLNJPEImE0qkAA54wBzWd4"
+        @"g+G3hbWtZutVudWuUmuX3uscybQcY4yPat3z8vS59BW+vvBwjH2ftLu+1reR4Vpdxp8Ouw3F/aG6sVn3Swg7d6Z9v5e2K96s"
+        @"viHosniPSPDXhyCOWCdgjui7Y4l2k7VHc/yrw7xnplto/ii+0yzleW3t5AqO5BJG0Hkj61o/Cb/ko2if9fH/ALK1cdKpKEuT"
+        @"zPh8lzHE4LFLCRt700m+u9nqejfEvQrbxJ8VtK0q8uZLaGTT3YyJjI2sSOvFP/4U14d/6GC+/OP/AArnP2iyV8X2JBIP2Lsf"
+        @"9s1yPhPwrrvihLltHMUrWxUSI8+xuc4Iz24NaTlH2jXLdnqYrE0f7Rq0HhVVnzPrrsfRPhHwzY+G/Djabp1yfm3FrplXeSc4"
+        @"Jxwcds1xuo/CbSL+7kvb7xPqNxcSHLyO0ZJ/T9K1dC0m+8PfCC60/VdiXUdtcM4V9wG7cRz9DXzmskm0ZkfoP4jV1qkYpJxP"
+        @"Qz3McPhKdGlVw6d43te1vIu+IbKPTtdvtPhkaSO2neJXbGWAPB4r2/4C/wDJNrz/AK+5v/QVrwIkk5Jya99+Av8AyTa9/wCv"
+        @"ub/0Faxw38R2PA4TkpY+o0rJxkeTfDkae3jC1XUtUutNhZiomt22Eseilv4Qema9L8ZeE/F1t4htJ9A1nVZ9LubiNZIxdMWt"
+        @"wWAJ68pjv2/WvPvCnw98Q+JrRb6wFoto7snmyzgYIPIKjJr3Hw1AfBXhMReIvEC3Swc+bINojXsi92HpnmtKEG42kvmerw/g"
+        @"ZTwzjiYOML8yne39I5n9oDXLzS9N0y10++ntZ5ZmZjE5Viqr7dskV49/wlPiX/oP6l/4ENXuPiHw/wCFPiXBDqFnrDefEmxJ"
+        @"IZAdoznDRnv+RrhNT+C/iKFibC/sLxM8bi0bY/EEfrSrU6kpc0djLPsuzLF4mWIwz5oO1uV9LdjzJmLMXYkkkkkn9a+h9BvZ"
+        @"vCfwSttQCIZ4bPzkR+hZ2yAf++hXjWn+Fbj/AITm28MapNBbSNMqzt5oKhSMkA9yRwB6mvS/2gtZgs9DsvDVrtUylXdF/hjT"
+        @"7o/E4/KpopwjKTOTI1LLsJicXN2klyrvf/hznf8Ahc/ibP8Ax46b/wB8t/jXptp4ovpvhUfFTQwC8Fm02wA7NwJGPXHFfMw6"
+        @"175ppH/DPBXPP9myfzNVQqzle76HVw9m2MxCr+1qN8sG1fuccfjP4mP/AC5ab/3y3+NekaPrt14j+E13q17HFHNLbXCssQIX"
+        @"5dwHX6V5D4B8ATeL9MnvLXVoLZ4JvLeKSIk9AQcg969cl0638GfCa60y5vEl8m2lDSY2hnfJwB9TgVdF1Gm5bWOzJamZTo1K"
+        @"+Lm3TcHa7R886FqVzo+qWup2bBZ7dg6Z6dMYPtzXuXgy+u9R+DGq3t9O89xMt2zu5ySef09q8BH3QPavdvh1/wAkK1D/AK53"
+        @"f9axwzd2uljxeFqk3OtTvpySdvMj/Z0YxeENXnOAFucgn2jFbPwn8W6n4s03VpNSjt1a2ZUj8pCMgqTzk1Q06GLwL8FpDNLG"
+        @"11cQmQlGBDSyDCgHvgY59jXPfBLxLoPh3wzq8uoXJhuBMjspOTIu3ChB3Oc5/CuiMuRxi30PpMPivqVTDYWpU5UoNy1012OH"
+        @"bRde0PUtG1BrR4p7y4Etmh4dirjGR2zkfga9n+PF3dQfD+RIomxcSxxzleQink5+pAH41H4Ru08UXDeOtYngjsbEyLYW24H7"
+        @"PjhpJD/fI6DsKTwt4z0rx7da14dv4UWCQH7Kp4MsOME/7wPP0I9KUYRUXFP4tjPCYTD0MNUw1Opb2/wX9N/mz57r3n4P/wDJ"
+        @"H77/AK6XP/oNeOeL9ITQvEd5pUd2l0kD4WRfTrg/7Q717J8H/wDkj1//ANdLn/0GsMMmqjTPA4VpypY6rCW6jJfkeb/BWCC5"
+        @"+IWnw3MMc0bRy5R1DA/Iexr1jxd4r8FeGNX/ALM1DRFacRrJmKyRlwc4549K8r+Bn/JSdO/65y/+gGvW/G/gDw/4j1w6jqOp"
+        @"XNvP5SxlI5FAwM88j3rWjzey93e56+RRxH9k3wvLz8z+Laxg/wDCzPh5/wBAKX/wAj/xrfM/hzxF4A1DWdM0qCKLyJlQvbIj"
+        @"hlB54rB/4VD4R/6Dd7/3+j/wrqI9CsfDvw31HTNOuJLiBbedw8jAnLAk9K1j7TXmserhY5g41Fi+Rx5X8O9z5iX7o+lLU+l2"
+        @"U+o31vY2wQzzsEjDuFBJ6cngV6hofwV1OUrJrOq21onUpAPMf8zgD9a8+FKU/hR+b4DKMXj7uhG6XXoiz8KvHNlfaavhDxSY"
+        @"5IZF8m3lm5V1PAjb39D/AFq6PgraDxL5x1Fv7F+/5P8Ay2zn7m7+779f51oJb/Db4eDzXaO41BBwznzpyfYdF/SsA/G26/tn"
+        @"eNIjOm9Cm/8AfH/az0/D9a7Lwikqjuz7hVMBh6VOjmk4znF6W1svNk3xT8d2em2DeE/C+yJY18maSIYWFRxsX39T2+teN178"
+        @"W+GvxCXdJ5NvqDj18i4B/k361z2ufBS6QmTRdYimTqI7pdp/76Xj9Kzq051HdO6PLzjKcdmNR4ijNVIdOV7LtY8ir279mz/k"
+        @"Da3/ANfCf+gV41qtlNpuoz2Fw0TSwOUcxvuXI6817L+zZ/yBdb/6+E/9AqMKrVbM4eE4uOaKMt0pfkePa9/yHdQ/6+pf/QzX"
+        @"oHwf8f2+gWtzpOtSuLBVMtu2CxRu6Aeh6j3z615/r3/Id1D/AK+pf/QzUnhvSLnXtZg0qzeFLifPlmVtqkgE4zg+hrOEpRne"
+        @"J5mBxeJwuO5sNrJtq3e51fgW7sb74y2N5ptq1pazXTvHExztyjZ+nPOO1av7R3/I12H/AF5n/wBDrQ+Hnwy8SaL4ysNU1D7E"
+        @"ttbMzsY5txPykAAY96y/2iZUfxdZxqylks/mAPTLHFbuLjRfN3PosTh6+HyOosRHllKd7HmVFFFcZ8OFFFFABRRRQAUUUUAF"
+        @"FFFABRRRQAUUUUAFFFFABRRRQAUUUUAFFFFADopHilSWNirowZWHUEHINbl54z8VXcDQXGvXzRsMFQ+3I/CsGimpNbM2p4ir"
+        @"TTjCTSfZga3NS8W+INS0ddIvdQMtkgULEUUYC9OQM1h0UKTWwqdepTi4xk0nv5hRRRSM7sKt6NqV1pGqW+pWLqlxbtujZl3A"
+        @"HGOnfrVSihO2qHCcoSUouzRreJ/EOqeJL2O81aVJZo4/LUogXjOaPDPiLV/DlzLcaRciCSZAjkoGBAOehrJoqueV731NViqy"
+        @"q+253zd76nS67468Ua1ZPZX+ps1vJw6IioGHocc4rmqKKUpOWrYq+Iq15c1WTk/MK6Pw7418QaBpb6bplzFHbO7OytEGOSAD"
+        @"z+Fc5RRGTjqhUa9WhLmpSafkbvh3xdr/AIfsri00m9+zxTuHf5AxDYxkZ6Vn6tq2p6tP52p39xduOhlckD6DoKpUU3OTVrlS"
+        @"xVacFTlN8q6X0JLa4ntZhNbTywyjo8blWH4iun074i+MrFVWPWpZlHadFf8AUjP61ylFCnKOzHQxdeh/Cm4+jsWtW1C61TU5"
+        @"9Su3DXM8nmOyjAz7elN1G+vNRuftN9cyXE21V3yHJwBgCq9FK7ZnKrOV7vfV+oVOL28Fv9mF5cCHGPLErbcemM4qCilclScd"
+        @"mXdM1fVdLEg03UbqzEmN/kyld2OmcUajq2qalj+0NRuroDoJZSwH4GqVFO7ta5XtqnLyczt2voFdDpnjLXtN8PyaFaXES2Eg"
+        @"cMhiBPz9ea56ihScdh0a9Wi26cmr6adi1NqN9NpsGmy3cr2duxaKEtlUJ9Kq0UUm29yJTlJ3k7luDUr6DTZ9NiupEtLh1eWI"
+        @"H5XI6Z/z6VFZXVxZXcV3azPDPE25JEOCpqGindj9pO6d9tvIdLI8sjSyMXd2LMx6knnNb+ieM9f0fRJNHsbmJLOQuWRogSS3"
+        @"XmueopqTi7pl0cRVoycqcmmy9oOrX2ialHqOmyiK5jBCsVDYBGDwaf4h1vUdf1D7fqkyzXGwR7ggXgZxwPrWdRS5nblvoH1i"
+        @"r7P2XM+Xe3QK39L8Ya/puhPolndoli4cNGYgSd3XmsCihSa2CjiKtFt05NX00BSVIKkqVwQQeRXR6v458VapCILrWJ1iChSk"
+        @"R8sNj1xyfzrnKKak1swp4irSi4wk0nvZgSSxY8knJJ70UUVJiHce1b2k+MvE+lwmG01m6ERBXY7bwOO27OKwaKak47M1pV6t"
+        @"F3pya9GDEsxZiWYnJJOSa3vC/i7XPDUE8Ok3EUSTsGkDxBskDHesGihScXdBRr1aE+enJp90SXM0lxcS3EpBklcuxAxyTk1J"
+        @"pt7c6bfwX9lKYrmBw8bgA7T9DVeildrUiM5RlzJ69zrm+JXjVl2nW3A9ok/wrmL+8ur+7ku724kuLiQ5eRzkmoKKqU5S3ZvX"
+        @"xmIrq1Wbl6sKKKKk5gooooAKKKKACiiigAooooAKKKKACiiigAooooAKKKKACiiigAooooAKKKKACiiigAooooAKKKKACiii"
+        @"gAooooAKKKKACiiigAooooAKKKKACiiigAooooAKKKKACiiigAooooAKKKKACiiigAooooAKKKKACiiigAooooAKKKKACiii"
+        @"gAooooAKKKKACiiigAooooAKKKKACiiigAooooAKKKKACiiigAooooAKKKKACiiigAooooAKKKs6ZYXup3iWen2s11cSfdji"
+        @"XJP/ANb3oSbdkXTpyqSUYK7ZWorvbX4R+NJ03Pa2duf7styM/wDjoNTf8Kc8Y+ul/wDgUf8A4mtfYVOx6y4ezNq6os88or0P"
+        @"/hTnjL10v/wKP/xNH/CnPGXrpf8A4FH/AOJo9hU7D/1dzP8A58s88or0P/hTnjL10v8A8Cj/APE0f8Kc8Zeul/8AgUf/AImj"
+        @"2FTsH+ruZ/8APlnnlFeh/wDCnPGXrpf/AIFH/wCJo/4U54y9dL/8Cj/8TR7Cp2D/AFdzP/nyzzyivQ/+FOeMvXS//Ao//E0f"
+        @"8Kc8Zeul/wDgUf8A4mj2FTsH+ruZ/wDPlnnlFeh/8Kc8Zeul/wDgUf8A4mj/AIU54y9dL/8AAo//ABNHsKnYP9Xcz/58s88o"
+        @"r0P/AIU54y9dL/8AAo//ABNH/CnPGXrpf/gUf/iaPYVOwf6u5n/z5Z55RXof/CnPGXrpf/gUf/iaP+FOeMvXS/8AwKP/AMTR"
+        @"7Cp2D/V3M/8AnyzzyivQ/wDhTnjL10v/AMCj/wDE0f8ACnPGXrpf/gUf/iaPYVOwf6u5n/z5Z55RXof/AApzxl66X/4FH/4m"
+        @"j/hTnjL10v8A8Cj/APE0ewqdg/1dzP8A58s88or0P/hTnjL10v8A8Cj/APE0f8Kc8Zeul/8AgUf/AImj2FTsH+ruZ/8APlnn"
+        @"lFeh/wDCnPGXrpf/AIFH/wCJo/4U54y9dL/8Cj/8TR7Cp2D/AFdzP/nyzzyivQ/+FOeMvXS//Ao//E0f8Kc8Zeul/wDgUf8A"
+        @"4mj2FTsH+ruZ/wDPlnnlFeh/8Kc8Zeul/wDgUf8A4mj/AIU54y9dL/8AAo//ABNHsKnYP9Xcz/58s88or0P/AIU54y9dL/8A"
+        @"Ao//ABNH/CnPGXrpf/gUf/iaPYVOwf6u5n/z5Z55RXof/CnPGXrpf/gUf/iaP+FOeMvXS/8AwKP/AMTR7Cp2D/V3M/8Anyzz"
+        @"yivQ/wDhTnjL10v/AMCj/wDE0f8ACnPGXrpf/gUf/iaPYVOwf6u5n/z5Z55RXof/AApzxl66X/4FH/4mj/hTnjL10v8A8Cj/"
+        @"APE0ewqdg/1dzP8A58s88or0P/hTnjL10v8A8Cj/APE0f8Kc8Zeul/8AgUf/AImj2FTsH+ruZ/8APlnnlFeh/wDCnPGXrpf/"
+        @"AIFH/wCJo/4U54x9dL/8CT/8TR7Cp2D/AFdzP/nyzzyiu9u/hJ40gQslrZ3BH8MV0M/+PAVxepWF5pt49nf2sttcR/ejkXBH"
+        @"v9PeplTlHdHHissxeEV69NxXmVqKKKg4QooooAKKKKACiiigAooooAKKKKACiiigAooooAKKKKACiiigAooooAKKKKACiiig"
+        @"Ar6I+Aug29h4Ni1Xyx9r1Es7uRyEBIVR7cZ/GvncdRX1R8LBj4d6CB/z5R/yrrwiTk2fb8DUYzxdSbWqWnzZ0uDmlxRRXoH6"
+        @"iGKMUUUAGKMUUUAGKMUUUAGKMUUUAGKMUUUAGKMUUUAGKMUUUAGKMUUUAGKMUUUAGKMUUUAGKMUUUAGKMUUUAGKMUUUAGKMU"
+        @"UUAGKMUUUAGKMUUUAGKMUUUAGKMUUUAGKTFLRQAmK84+PehW1/4Qk1YRgXdgQ6uByUJAZT7c5/CvSDXLfFcA/DvXM9rNjUVF"
+        @"eLTPNzijGtgasZL7L/BHy1RQetFeOfhIUUUUAFFFFABRRRQAUUUUAFFFFABRRRQAUUUUAFFFFABRRRQAUUUUAFFFFABRRRQA"
+        @"DqK+qPhZ/wAk70H/AK8o/wCVfK46ivqj4Wf8k70H/ryj/lXZhN2fecCf7xV9F+Z01FFFd5+mBRRRQAUUUUAFFFFABRRRQAUU"
+        @"UUAFFFFABRRRQAUUUUAFFFFABRRRQAUUUUAFFFFABRRRQAUUUUAFFFFABRRRQAUUUUAFFFFABRRRQAGuX+Kv/JOtd/683/pX"
+        @"UGuX+Kv/ACTrXf8Arzf+lTP4WcWY/wC6Vf8AC/yZ8snrRQetFeMfggUUUUAFFFFABRRRQAUUUUAFFFFABRRRQAUUUUAFFFFA"
+        @"BRRRQAUUUUAFFFFABRRRQADqK+qPhZ/yTvQf+vKP+VfK46ivqj4Wf8k70H/ryj/lXZhN2fecCf7xV9F+Z01FFFd5+mBRRRQA"
+        @"UUUUAFFFFABRRRQAUUUUAFFFFABRRRQAUUUUAFFFFABRRRQAUUUUAFFFFABRRRQAUUUUAFFFFABRRRQAUUUUAFFFFABRRRQA"
+        @"GuX+Kv8AyTrXf+vN/wCldQa5f4q/8k613/rzf+lTP4WcWY/7pV/wv8mfLJ60UHrRXjH4IFFFFABRRRQAUUUUAFFFFABRRRQA"
+        @"UUUUAFFFFABRRRQAUUUUAFFFFABRRRQAUUUUAA6ivqj4Wf8AJO9B/wCvKP8AlXyuOor6o+Fn/JO9B/68o/5V2YTdn3nAn+8V"
+        @"fRfmdNRRRXefpgUUUUAFB4FFB6GgD48uv23YLe6lgPw5kYxuyZ/tcc4OP+eVR/8ADccH/ROJP/BuP/jVfNXwp8Pad4s+N2i+"
+        @"HNXWVrDUdW8icRPsYqWOcHtX22P2Rfg9gH7HrX/gyb/CgDzn/huOD/onEn/g3H/xqj/huOD/AKJxJ/4Nx/8AGq9G/wCGRvg7"
+        @"/wA+et/+DFv8KP8AhkX4O/8APnrf/gxb/CgDzn/huOD/AKJxJ/4Nx/8AGq9h/Zr+OSfGaTXgnhptG/skW55vPP8AN83zP9lc"
+        @"Y8v3zmvGf2nf2ePhx4A+DWr+KPD9tqaajayW6xNNfGRBvmRGypHPBNN/4Jn/AOu8ef7th/7cUAeg/HX9p+P4XfEW68Iv4NfV"
+        @"DbwxS/aRqAi3b0DY27D0z61wv/DccH/ROJP/AAbj/wCNV7Z8TP2fPh18QfFs/ibxHb6pJqE8ccbmC8aNMIu0YUD0FeXfGP8A"
+        @"Zj+Fvhf4WeJvEWl2urLfadpk1zbmTUGZQ6rkZBHIz2oAxP8AhuOD/onEn/g3H/xqvc/2cvi6nxh8NalrSaC2jiyvfsvlG687"
+        @"f8ivuztXH3sYr4e/ZI+Hvhz4k/FGfw94njuZLJNMluVFvceW29XjA5GeMMeK+/8A4S/DLwt8L9IvNK8LRXkdtd3H2iUXE5lO"
+        @"/aF4JHAwBQB2dw/lwPIRnapbHrgV80/Bv9quL4ifEvSfBi+CX046g0q/aTqIk8vZE8n3fLGc7Mde9fSd6c2cwAJJjbsfSvyO"
+        @"8AeLdY8C+M7LxToLwJqNi0hhM0YkQb0ZDlT14Y0Afo3+0j8Z0+DemaNev4ebWRqc0sW1bryPL2KDnO1s5zXin/DccH/ROJP/"
+        @"AAbj/wCNV86/F34y+NvilZafZ+K57CSKwkeSD7PbLEQWAByQeegr3T9k/wCAXw9+I/wp/wCEi8SQajJf/wBoT25a3vTGu1Qm"
+        @"OAOvzUAfZHhDVv7f8LaRrogNuNRsYbvyt27y/MQNtz3xnGa1a/PfxH+0r8TvBniDUfCGh3WkrpWh3Uum2Sy2SyOIIHMcYZs/"
+        @"MdqjJ7mvTP2Tvj78QviP8Vf+Ed8S3GnSWH9nz3BEFkI23KUxyD0+agD68or5m/bL+Mvjb4Xa34dtfCk9jFFf200k4ubUSEsr"
+        @"KBjJGODXgJ/a7+MP/P5ov/gtX/GgD7x+KfioeCPh7rXiw2Jvhpdsbj7P5nl+ZggY3YOOvoa8w/Zy/aDT4w+JdT0dPCraP9hs"
+        @"xc+ab3zt+XC7cbFx1zmvkXxp+0z8T/FvhXUfDesXOlPYahCYZxHYKjFT6HPB4r0L/gm8c/EnxMT/ANAdf/R6UAfdhPFfM3iT"
+        @"9qyPRvi3deAP+EIeY2+sDTPtf9pBQ37wJv2eX75xn8awv2uPj18QPhr8UYPD/hm406OxfTIbkiezErb2eQHknphRxXx9q/i3"
+        @"WNU8dzeNbp4Dqs1+NQdljATzd4f7vpkdKAP14rxn9pX45R/Bp9BD+G21n+1xcdLvyPK8ry/9ls58z2xivIP2W/2hPiL8Q/jB"
+        @"YeGfEVzpj6dPb3EjrBZCNspGWXDA+tVv+CmP+s8B/S//APbegCf/AIbjg/6JxJ/4Nx/8ao/4bjg/6JxJ/wCDcf8Axqov2Yv2"
+        @"ePhx4/8Ag1pHijxBbam+o3UlwsrQ3xjQhJnRcKBxwBXpf/DIvwd/589b/wDBi3+FAHnP/DccH/ROJP8Awbj/AONUf8Nxwf8A"
+        @"ROJP/BuP/jVejf8ADI3wd/589b/8GLf4Uf8ADIvwewT9j1r/AMGTf4UAee2v7bsNxdRQD4cyL5jqmf7XHGTj/nlX2EvSvyl+"
+        @"K3h7TvCfxt1rw3pCypYafq3kQCR97BQy4ye9fq0vSgBaKKKACiiigANcv8Vf+Sda7/15v/SuoNcv8Vf+Sda7/wBeb/0qZ/Cz"
+        @"izH/AHSr/hf5M+WT1ooPWivGPwQKKKKACiiigAooooAKKKKACiiigAooooAKKKKACiiigAooooAKKKKACiiigAooooAB1FfV"
+        @"Hws/5J3oP/XlH/KvlcdRX1R8LP8Akneg/wDXlH/KuzCbs+84E/3ir6L8zpqKKK7z9MCiiigAoPQ0UHoaAPy6/Z4/5OW8Kf8A"
+        @"YdX/ANCavqn/AIKEatqmkfDjw5PpWpXlhI+rlWe2neJmHkOcEqRkV8rfs8f8nLeFP+w6v/oTV9Of8FH/APkmPhr/ALDJ/wDR"
+        @"D0AfGH/Cb+Mv+hs17/wZTf8AxVbvw+8ZeLZ/Hnh+GbxRrkiPqlsrK2oTEMDKoII3c1wVdB8N/wDkoXhz/sK2v/o5KAP0I/bk"
+        @"/wCTbPEH/Xe0/wDSlK8h/wCCZ/8ArvHn+7Yf+3Fevftyf8m2eIP+u9p/6UpXkP8AwTP/ANd48/3bD/24oA4X9tzxL4i0z9oD"
+        @"VLTTtf1WztxZWpEVveyRoCYhnCqwFfcngiGPUfhzocV+i3kdxpNsJlnHmCXMK53Bs7s98180ftN/s5+P/iP8Wr7xVoFxoaWE"
+        @"9tBEgurt0kykYU5AjI6+9d18N/2ivAX9r6D8NPs2uf23E8Ojs/2RPI89AIid2/O3cp5x07UAe2aV4c8P6Vcm60zQtLsZypQy"
+        @"W1pHGxB6jKgHHAr43/4KFa/rmkfEjw9FpWs6lYRvo5ZktruSJWPnuMkKRk19V/F34j6B8L/C0fiPxHFfSWcl0lqBZwiR97Bi"
+        @"OCwGMKe9fLfxX8OX/wC1XrFp4u+GbQW+n6Pb/wBnXK6y5t5DLuMvyqgcFdrjnI5zxQB4ZpOj/HTWNMg1HTbTx7fWNym+GeB7"
+        @"p45FPcEHBFdV+z14C1/wr8YdC1/4g+Er3SvDNq0xvrvWLEpaRBoJFQu0g2jLlQM9yK+7fgl4a1Hwf8KvDvhjVmga+06yWCcw"
+        @"OWjLAn7pIGRz6VQ/aI8H6r49+D2veEtEe2S/v1hELXMhSMbJo3OSASOFPbrQA7wsvwg8VTTw+G7fwZq8luoaZbO3t5TGDwCd"
+        @"q8Zwavah4u+G/ga4/sO917w34el2ib7I00VscN/Fs4646+1fL/wl024/ZPvb/WPicY7m38QxpbWQ0U/aGDxEs28OEwMOMYz3"
+        @"rxH9qj4haD8TPij/AMJL4djvUsv7Pht8XcSxvuTfngM3HI70AffnxC8K+GNZ+G/iG/0jw5o1/dX2kXMtpNb2MTyTu8LFGRgu"
+        @"WLEgg981+bmoeEviP4Ht/wC3LzQfEnh6LIh+2NDLbDLfw7+OuOntX6XeA9UttD+BWg61eLIbaw8NW91MI1yxRLZWbA4ycA4F"
+        @"fKX7VH7Q3gT4mfC3/hG/D1vrkd79vhuM3dqiJtQNnkO3PzDtQBa/Yu8XeDpdD8SH4n+INHnuRcwfYjr9wkrhNjbtnnZIGcZx"
+        @"7V4f+1JdaBe/HbxJc+F5dOm0h2t/s72GzyCBbxhtuz5fvA5x3zTvgx8EfGPxYsdSvPDE+kRx6dKkc3224aMkuCRgBGz09q78"
+        @"/sbfFnGftvhb/wAD5P8A41QB8+aPpuoaxqdvpml2c97e3L7IYIELvI3oAOSa+qf2LdPvvhd401vVPiNaTeErG804W9tcauht"
+        @"Y5ZRKrbFZ8AttBOPQV41+y8hj/aJ8GRt1XVVU49g1fT3/BR//kmvhn/sMN1/64PQB4d+3L4h0LxL8ZrXUfD+r2Oq2Y0eCIzW"
+        @"kwkQOJJCVyO/I/OvqP4d+F/Dc37Kel383h7SJLs+EjIZ2sYjIX+zsd24rnOe9fnEDkivtT4bftE+Ah8HNF+Gn2fXP7bl0dNH"
+        @"V/sieR57x+UCW3527mHOOnagDyL9g/8A5OM0r/ryu/8A0Sa9R/4KY/6zwH9L/wD9t60v2Y/2cvH/AMOPi3Y+KtfuNCksILee"
+        @"Jxa3bvJl4yowCgHX3rN/4KYf6zwH9L//ANt6APXv2G/+TbPD3/Xe7/8ASl6+EPHHjLxdD401uKHxTriRpqNwqquozAACVsAD"
+        @"dX3f+w1/ybZ4f/673f8A6UPX55ePv+R417/sJXP/AKNagCX/AITfxl/0Nmvf+DKb/wCKr7b/AOCe+q6pq/w38RTarqV5fypq"
+        @"4VXuZ3lZR5CHALE4FfAlfd//AATf/wCSY+Jf+wyP/RCUAfMf7Q//ACcr4q/7Drf+hLX6iL0r8u/2h/8Ak5XxV/2HW/8AQlr9"
+        @"RF6UALRRRQAUUUUABrl/ir/yTrXf+vN/6V1Brl/ir/yTrXf+vN/6VM/hZxZj/ulX/C/yZ8snrRQetFeMfggUUUUAFFFFABRR"
+        @"RQAUUUUAFFFFABRRRQAUUUUAFFFFABRRRQAUUUUAFFFFABRRRQADqK+qPhZ/yTvQf+vKP+VfK46ivqj4Wf8AJO9B/wCvKP8A"
+        @"lXZhN2fecCf7xV9F+Z01FFFd5+mBRRRQAUHoaKD0NAH5dfs8f8nLeFP+w6v/AKE1ffvx1+E2j/F3w9p+j6xqd/p8VldfaUe0"
+        @"CFmbYUwdwPGDX5n2eo654e8YjXNFkuLTULK8aa3nWLJjcMcEAgj8xXff8NC/HX/odtU/8BIf/jdAH0j/AMMT+Bv+hu8R/wDf"
+        @"MH/xFXdC/Y48FaRrVjqkPivxDJJZ3MdwiMsG1ijBgD8nTIr5h/4aF+Ov/Q7an/4CQ/8Axuj/AIaF+Ov/AEO2p/8AgJD/APG6"
+        @"APsr9uTH/DNviAD/AJ72n/pQleQ/8Ez/APXePf8AdsP/AG4r578Y/F/4seMPD8+geJPE2oajplwVaW3e2jUMVYMvKoDwQD1r"
+        @"6H/4JpxyRzePPMjdMrYY3KRn/j4oA6H9o39pjxR8MvileeEtL8P6Ne2tvBBKstyZfMJdAxztYDvXzF8DNQl1f9pXwtq00aRy"
+        @"XniSK4dEztUvKWIGewzXU/t3/wDJxeq/9eVp/wCihX0LrHwv+HPhT4FP498NeHrKx8V6doCajZX0U7tJFdLCrCQKWKk7ucEE"
+        @"e1AHrnxt+Gel/FbwdF4Z1bUbyxt47tLsS2oQuWVWAHzAjHzH8qqfAr4TaR8IvD9/o+j6nfahFe3X2p2uwgZW2BcDaBxha+ef"
+        @"2NPi18SfGPxauNJ8Y+J7u/05dKmmWKeGONfMDxgHIUHOCe/etD9t74rePPA/jzQ7Dwd4on0y0uNM86aOFInDP5rrn5lPOAKA"
+        @"G/Fj9qvxf4P+Ket+EbLw1oVxa6ffG2jlmM29145OGxnntX0J8d/Gt98PvhNrXjHTbS2u7vT0haOG43CNt8yIc7SD0Yn8K80+"
+        @"FPwq+H3xA+Fui+PfGPhm21fxLq1l9svr+WSRXnm5+YqjBR0HAAFeA/BH4i+PPij8U9H8B/EfXbvW/CuqNKt/Y3MKRxzCOJ5E"
+        @"3Miqww6I3BHIFAHbeDNTl/a9nudF8Zxp4fi8Nqt1bvpOS0rTEqwfzd3ACDGMda6YfsTeBuv/AAlviP8A75g/+IrE/alt7H4D"
+        @"aToeofB0R+FrrV55YdQktH80zJGqsgIkL4wWbpjrXq37HPjXXvGXwf8A7Y8Wa0dR1H+0p4vOm2I2xQm0YUAdz2oA8MH7QXiL"
+        @"+3/+FI/2JpX9kfav+EV+3Zk+0/Z932Xzcbtnmbfm6Yz2xXcH9ifwN/0N3iP/AL5g/wDiK+ZfJl/4ap83yn2f8Jtu3bTjH23r"
+        @"n0r7X/bD8ZeIfCHwg/tfwfq72Opf2lBF5sAR28tg+4YIPHA7UAeOeM9Ul/ZCnttG8GRp4gi8Rq11cPq2Q0TQnYAnlbRghznO"
+        @"elYH/DbHjknafCPhznj70/8A8XXWfsvWdr8ddJ1u/wDjNEvia70meKHTpL0mEwo6sXA8vZnJVeuelfPX7TfhnSfDPx18Q6J4"
+        @"Z0wWek2r24t4YdzooMEbNgkkn5iT1oA+vPhz+yr4S8JeNNI8ZWfiXXLi7sZ1ukilWHy2bB4OFzjn1rn/APgo+P8Ai23hoD/o"
+        @"MN/6IevZvjjr9/oPwP8AEWr6DqH2bVLTTfMtpYirMjjbyAcg/lXzR+y/qWrfHbxTqug/GCabxRpenWQvLOC7TylimMioXBjC"
+        @"EnaxGCSOaAMD9mT9nTw18VPhzN4m1fXtXsLiPUJbURWoi2bVVCD8yk5+Y15Tf+HLbwj+0SvhmynmuLbS/EsVrHLNje6pcKAT"
+        @"gAZ+lexftL+K/EPwP+IcPg34VanJ4X0GXT4r57K3VZFM7s6s+ZAzZIRR1xxXsHhT4Z+B/EHwVs/idq/h2C78Y3Wif2xNqjSS"
+        @"CR7zyjIJdoYLneAcBce1AH0cCP1r4y/4KYcyeA/pf/8AtvWf+yP8Xvil4w+Nmn6J4q8T31/pktrcPJBLbxopZYyVOVQHg+9a"
+        @"f/BS2KSSTwH5cbvgX+dqk/8APvQB63+w3/ybb4fGf+W93/6USVyOs/sa+CtU1e81KXxX4hSS7nknZVWDALsWIHydOa+S/B3x"
+        @"f+LHg/w/BoHhvxNqGnaZblmit0to2ClmLNyyE8kk9e9bH/DQvx1/6HbU/wDwEh/+N0AfSP8AwxP4G/6G7xH/AN8wf/EV7D8C"
+        @"vhLo/wAI/D2oaPo+qX2oRXt19qd7sIGVtgTA2gcYFfBv/DQvx1/6HbU//ASH/wCN0f8ADQvx1/6HbU//AAEh/wDjdAFT9of/"
+        @"AJOV8V/9h1v/AEJa/URelfkReajrniHxidc1qS4vNQvLxZridosGRywySAAPyFfruvSgBaKKKACiiigANcv8Vf8AknWu/wDX"
+        @"m/8ASuoNcv8AFX/knWu/9eb/ANKmfws4sx/3Sr/hf5M+WT1ooPWivGPwQKKKKACiiigAooooAKKKKACiiigAooooAKKKKACi"
+        @"iigAooooAKKKKACiiigAooooAB1FfVHws/5J3oP/AF5R/wAq+Vx1FfVHws/5J3oP/XlH/KuzCbs+84E/3ir6L8zpqKKK7z9M"
+        @"CiiigAoooPSgDO8R6xpfh3QrzW9ZuktNPsojNcTMpIjQdTgAn8q5rwB8VPh9491K407wj4jttVuraHzpo44pFKpuC5yygdSB"
+        @"+NfP2u/tFaP8X7e8+E2neHNQ0u+8R7tMhvLieN4oXY43Mq8kcdqxvDfhq4/ZGupfGXiK6i8TW+tJ/Zkdvp6mF43z5u8mTgjC"
+        @"EYHPNAH0v48+LPw78C6vFpPizxNbaXeywidIpIZGJjJIDZVSOoP5V0WneItD1DwrH4os76OXR5bQ3iXQQhTCFLb8EZxgE9M1"
+        @"8ieIvBN1+1lep8Q/D1/D4atdPQaU9rfoZpHdD5hcGPjaRKBjr8p9RWpa/HHSvB2kJ8BbnQ7651Kwh/4Rt9SjmQQNKR5PmhT8"
+        @"23LZx1xQB7J/w0d8E/8AofLH/wABpv8A4ij/AIaP+CY/5nyy/wDAeb/4ivnX/hiTxQf+Z40f/wABJf8AGvJ/2hfghqnwdXRD"
+        @"qWu2eqf2sZwgt4nTy/K2Zzu658wflQA/9rzxVoHjP426hr3hnUo9R02W1t0SdFZQSsYDDDAHg1tfB/4U/ELwh438MfEHxH4b"
+        @"uNP8MabdQand6g8sbJFbLhzIVVixG3nAGfapvgx+zLrnxN8BW3i6x8UabYQ3EssQgnt5GZSjFTkjjnFfcHinwXc6x8FrzwHH"
+        @"ewRXM+iDTRdMhKBvKCb8DnGRmgDw79pXxV4e+OPw9h8G/CnUo/E2vRX8V89nbo0bCBFdWfMgUYBdB1zzXxx4+8CeLfAWpW2n"
+        @"+L9Gm0q5uIvOhjkkRiybiuflJHUGvtz9mr9nHW/hV8QpvE2oeJNP1KGTT5bXyYIJEYFmQhstxj5f1ryX/gpBx8TfDYH/AEBj"
+        @"/wCj3oA9c/Z7+Ofwp8PfBrwpoOs+MbS01K0sFhngaGUlH3HgkKR3r0X9qDw7rHiz4FeI9A8O2D3+p3aQeRAjKpfbPGx5JA+6"
+        @"Cevavkn4a/sqeIPFvgfRvGVt4t0u1gvrdbtYJLaUsgyeCRwele9/CX9qXQfiF8QdL8G2fhTU7Ke/aRVnmuI2RNkbOcgcn7mP"
+        @"xoA+Sj+zh8bD/wAyHff+BMP/AMXXCeOPCHiTwPrf9ieKdLl0y/8AJWbyXdWOxs4OVJHY/lX68YGOlfnf/wAFAePj4f8AsEWv"
+        @"85KAPsjS7C61P9ma106wgM93d+DkggjBALyPZhVGT6kivnP9jj4QfEjwT8YRrXinwtc6bp/9mTw+dJLGw3tswMKxPODVzwZ+"
+        @"2N4b0Hwdouhy+DdXmk06wgtWkW6iAcxxqpI46HFav/Dbfhf/AKEfWP8AwLi/woAm/bn+GPjvx9r/AIXuPB/h6fVYrO1nSdo5"
+        @"I02MzqQDuYdQDXsH7MHhzWfCnwH8O6B4hsHsdTtI7gTwOVYpunkYcgkfdYH8a8a/4bb8Lk/8iPrP/gXF/hX0P8JPGlt8RPh3"
+        @"pni+ysZrCDUVlKQTMGZNkjx8leOSufxoA/Ob9mgk/tIeERk/8hgf+zV+oaDCjAHSvkn4VfsoeIfBvxQ0Txfc+LdKuodOvRcv"
+        @"DHbSKzjngEnGea9s+Pvxc0/4Q+H9O1fUdHu9TS9ujbKlvIqFSELZO7txQB8+ftofCL4jeOfi7baz4V8MXGp2CaTDA00csagO"
+        @"ryErhmB6MPzr6U+D1nceEfgj4bs/EcR0+fStFiF8jkN5Plx5fO3OcYPTNQ/Av4mWPxW8Fy+JrDSrnTYY7yS08qeRXYlVVicr"
+        @"xj5v0rxj4zftTaBo+o+LPAcvhTVJLi3+1aablbmMIW2sm7HXHOfWgD04ftH/AAT6/wDCeWP/AIDT/wDxFB/aP+CZ6+PLL/wH"
+        @"n/8AiK/MIsa9a/Z6+COqfGJNbbTtds9L/skwB/tETv5nm78Y29MeWfzoA+4/+Gjvgn/0Plj/AOA03/xFeh6n4h0XTPC8vie+"
+        @"vo4dIhtftclyVJVYtu7dgDPQg9K+Mv8AhiTxQP8AmeNH/wDASX/Gvq3xh4Nutc+DV94FivYYrm50YacLlkJQN5YTdgc4yKAO"
+        @"c/4aO+Cf/Q+WP/gNN/8AEV2fgDx34R8e6dcah4R1mHVbW2m8maSON1CPtDY+YA9CK+Qj+xJ4oz/yPGj/APgJL/jW74c8Sw/s"
+        @"jW0vgzxFay+JrjWn/tOOewYQpGmPK2ESck5QnI45oA9+1345/CfQvEF1oGq+MLO11K0nME8DQSkpIDjbkLj9a9JByMivim4/"
+        @"Z31r4va4fizpviTT9MsvEc41OGyuIJHlhViCEZl4J47V9qr90UALRRRQAUUUUABrl/ir/wAk613/AK83/pXUGuX+Kv8AyTrX"
+        @"f+vN/wClTP4WcWY/7pV/wv8AJnyyetFB60V4x+CBRRRQAUUUUAFFFFABRRRQAUUUUAFFFFABRRRQAUUUUAFFFFABRRRQAUUU"
+        @"UAFFFFAAOor6o+Fn/JO9B/68o/5V8rjqK+qPhZ/yTvQf+vKP+VdmE3Z95wJ/vFX0X5nTUUUV3n6YFFFFABQehoooA/Lr9nj/"
+        @"AJOV8Kf9h1f/AEJq/Qz4ufC/wx8UtFstK8UC9NvZ3H2iL7LP5Tb9pXk4ORgmpR4B+GXhyb/hIh4U8L6TJZN9o+3mzhhMBH8f"
+        @"mEDb165q0PiP8PAMf8J54WH/AHF7f/4ugCt8Jfhr4c+GPh240LwwLwWlxctcv9pn81t5VVODgYGFHFeb/Ej9nz4f/wBpa98S"
+        @"Curf25EZtXU/bP3PnoDIuU2/d3KOM9K9R/4WR8PP+h88Lf8Ag3t//i6juviB8Nbq2ltrnxv4TmhlQpJG+rW5V1IwQRv5BHFA"
+        @"Hw3/AMNf/F4fx+H/APwX/wD2deffGP4w+MPisulr4rOnEaYZTb/Zbfyv9Zs3Z5OfuLX3n/Zf7NX/ADw+Fv8A33Zf41qaD4I+"
+        @"BviAzf2B4a8A6t5G3zvsVvbT+XuzjdszjODjPoaAOS/YQyP2dNK/6/bv/wBGmvJvB37SPxJ1X4/WPgq7fRv7Lm8QnT3C2WJP"
+        @"K84p97d1wOuKxv2lrP4oeF/ive6R8LrHxdpXhmO3geC20C3njs1kaMFyoiG3JbrjvXu3i74faJZ/Am91/RvBtnB4zj0EXUF5"
+        @"baeBqC3vlBi6so3+bvJORznNAGp+1p8Q/EPw0+F8HiHw0bRb19Titm+0w+YmxkkJ4yOcqOa8h+DXh7T/ANqPRb3xZ8UPObUt"
+        @"JuRp1qdLk+zJ5O0SfMvzZO525+lcl+zlN4s1Dx/Lb/HRtZl8LCwkaNfFwkWy+1Bk2EG4wnmbd+O+N2O9fVfhnxD8GvDFpLa+"
+        @"HPEHgXSIZn8ySOyv7WFXfAG4hWGTgAZoA6Hwt4b03wh4ItfDWkCf7Bp1qYYPOfe+0Ank9zzX51/sZj/jJnwn/wBdLr/0mmrr"
+        @"vjhrvxqvPir4lufB2o+Orrw5LeM1jNpbXMlm8OBzG0YKFevQ4rwfwfL4kg8SWsvhJtUXW1LfZjpwc3Odp3bNnzfd3Zx2zQB+"
+        @"gH7Y/wAV/Ffwr0Tw7d+FmsBJqFzNHP8AarfzBhFUjHIx1NcT8Jfh94f/AGkvCf8Awsb4kC6bXPtElhnTZvs8XlRYK/JhufnP"
+        @"OaofsiaD4r8Zazr8Hxk0TWtatba3hfT18T2ksqRuzMHMfnDAJAGce1fStvqPw38ARf2DDqXhbwwufP8AsX2mC1+9/HsJHXHX"
+        @"HOKAPJ/+GQPhD/c8Qf8Agw/+wryb9q39n/4f/Db4VnxH4bXVRff2hBb5ubzzE2uHzxtHPArnP7e+NP8AwvH7b/aXjr/hFP8A"
+        @"hJfM+0brn7D9h+05378eX5Pl87s7dvOcV7b+2brGk+Nvg4dF8G6pZeJNT/tOCb7HpNwl3P5ah9z+XEWbaMjJxgZFAH5+jg17"
+        @"N8Ov2kviP4F8Iaf4T0JtHGnWIdYfPst7/O7OctuGeWNeW694e13QJIo9d0TU9KeYFolvbV4C4HUqHAzj2q7pHgjxlqtlDqGl"
+        @"+Etfv7OXJjuLbTZpY3wcHDKpBwQRx6UAfp98Z/E2qeFPg7r/AIp0owjULDT/ALRCZU3Ju46r3HJr5g+Dmv6h+1HrV94W+KBi"
+        @"bT9HtxqFr/ZafZn80sI/mb5sjax4r6N/aJsb3UP2ffFVhYWdxd3c2lFI4IImeR2+XgKBkn2r847ZPiR8OXbUoIfFPhQ3Q8g3"
+        @"HlT2fmj72zcQM9M49qAPoX4ueOdd/Zo8Ux/Dv4afZl0We1TUnGpRfaZfOkLI3zZX5cRrxj19a9F8Gfs+/D74p+FNL+IvihdW"
+        @"Ot+I7ZNRvza3nlxGaUbm2LtO0ZPTJr4zuLH4kfECQa7NYeKfFDIPs/237PPd7QvOzeAem7OM96mT4hfE/wAORroKeL/FOlLY"
+        @"D7OLL7bND9nC8bNmRtx6YoA+3T+x/wDCD+54g/8ABj/9hXoPwc+EHhD4UjVB4UGoj+0/K+0farjzf9Xv27eBj77Z/Cvkr9i/"
+        @"4g+OfEPx503TNd8X67qdk9pdM1vdX0ksbEREglWOODXo3/BQjxd4p8KyeC/+Ea8Raro4uRe+f9iunh83b5G3dtIzjJx9TQBl"
+        @"ftM/tF/ET4ffGPVvC3h9tHGn2sdu0X2iz3vl4Uc5bcM8sawfg7+1B8T/ABV8U/DPhzVH0T7FqOpQ28/lWO19jNg4O7g16B+z"
+        @"hc/CvxL8JNK1n4mXvg/VPFE0k4urnXbi3kvHVZWEe8ynfgIFAz2Ar5/+GXhPXtF/aI0fXrnw3qeneHrXxCLg30tjJFaRW4lJ"
+        @"EhkKhFjC4O7OMUAfXv7XPxI8SfDH4dWGveGWs1u59TS2f7TD5i7DG7HAyOcqOa+Cfi78UPE/xR1mz1bxQbE3Nnb/AGeL7LB5"
+        @"S7NxbkZOTkmv0vnufhv8Qoxo0954W8UrD/pH2Tz4LvYRxv2AnGN2M+9c/r/g34EaBcJb654e+H2lzSJvjjvIbWFmXOMgPgkZ"
+        @"GM0AfFvw+/aZ+JnhnQ9G8K6Y2ijT7JI7WHzLHc+wHHJ3DJ561+kK9K/Mv4qeA9bufjRrV54Q8H6lceHX1UvYTaZpsj2jQ7hh"
+        @"o2jUoV68g4r9NF+6KAFooooAKKKKAA1y/wAVf+Sda7/15v8A0rqDXL/FX/knWu/9eb/0qZ/CzizH/dKv+F/kz5ZPWig9aK8Y"
+        @"/BAooooAKKKKACiiigAooooAKKKKACiiigAooooAKKKKACiiigAooooAKKKKACiiigAHUV9UfCz/AJJ3oP8A15R/yr5XHUV9"
+        @"UfCz/kneg/8AXlH/ACrswm7PvOBP94q+i/M6aiiiu8/TAooooAKD0ooPSgD5M+OH7Tfwz8UfC/xR4V0061/aF7ZS20Pm2IVN"
+        @"/Tk7uBx6V8p/CH4X+J/inrV7pXhb7B9otLf7TJ9qm8pdm4LwcHJyRXvvxd/ZLsfCXgbxF4xTxxc3b6fbSXYtm01UDkHO3d5h"
+        @"x164qn/wThGPid4kH/UGH/o9KAPCfi58N/Enwv8AEMGheJ/sX2ue2W6T7LN5i7CzKMnA5yprjM/T8q+mf+CiYz8Z9JGP+YHF"
+        @"/wCjpa2vhj+yFYeMfh9oXimTx1c2b6pYx3RgGmK4jLjO3d5gzj1wKAPnH4Z+C9a+IXjC08K+Hxa/2hdLI0f2iTy0wiF2ycHs"
+        @"DX1L8F1P7KLaq/xVwP8AhJxENP8A7K/0n/j33+Zv+7t/16Y6559KmvPgzb/szwN8YbPxBL4mm0fES6bLai1WXz/3JJkDORt3"
+        @"7vunOMcV4j+0h8cbn4yLoS3HhuHRf7IM5BjuzN5vm+X6quMeX79aAPq//hsH4Q+viH/wXj/4uvZdZ8X6RpXgCfxtdfaP7Kg0"
+        @"8ag+yPMnlbA/3c9cHpmvyJXOfwr9V18Np4w+Alv4Wku2s01Xw7DamdY95jDwKN23Izj0yKAPlr9rT4++AfiZ8MIfDvho6qb1"
+        @"NTiuT9ptPLTYqSA87jz8wrx/4M/Azxp8VNLudU8NtpSWlrdi1ma7uChViobIUKcgBhX0If2HtNP/ADUa6/8ABSv/AMdrW8AN"
+        @"/wAM4fEbQPhFaD/hJIfF95HdPqMv+jNa7j5O0RjeH+5nO4dce9AH0J8NvCkPgz4faP4RjvJLuPTbNbbz2XYZMZy2B05J+lee"
+        @"/D79nr4X+BvGNj4q0I6imo2JcwmbUd6DejIcrjnhjWD+2t4q1fRvDGiaLpt5NaRarJM100LlWdIwmEyOcEvk+uBXyLw2kXRI"
+        @"B+Vv5VEp2LjC5+nf2m3/AOe8X/fYryf4p/An4a/EjxR/wkfiX7a9/wCQlvmC/wDLXYmccYPPJr4nhKfZrjgY3g/oK5F7wXer"
+        @"b3kCW8R4I9O9JTuN07H6hf2FoX/CDf8ACG+ef7L/ALN/szb9oHmeR5Xl43eu3vXB/Cz4E/DX4b+KP+Ek8Mm9S++zvb7p9Q8x"
+        @"djYzxgc8Cvg63hgtLWKaaNVW9fazNxsU/wBDT9RmXRniESKIWcFlAzle4P0z+VaIix9//F74ReA/ileafd+Knu3ksI3jg+z3"
+        @"3lDDEE5HOegrp/h54c8P+BfB9h4U0KZ10+xDiBZrkSP87s5y3fljX5nXepaUlpdm1jaIyjakechSepX2rHg1JftGy6iEqGNQ"
+        @"GBwVOOuaAsfrdkV8o/tFTf8ADQV1L8NvAaSR694W1GSfUk1MfZ4gqhoTsYbtx3MOw4rS/YI8Zatr/hnxJ4ev725vLTRZoGsX"
+        @"uJC7pHKJMpuPO0GPIB6ZIqj+zn/yeN8XvrL/AOlCUCPS/wBkz4eeIfhn8L5/Dvib7IL19Tmul+zTmRNjJGBzgc5U18KfHmwu"
+        @"NV/aQ8WaZa7PPu/EU0EW9sDc8u0ZPYZIr9SmxjrXy38SP2ZbM+Ntd+Kn/CYz+bFeS62LD7Au0mM+b5Xmb84O3G7HfpQB558L"
+        @"fhf4n/Z28YQfE/4hfYf7AsY5Lab+z5/Pm3zLsTCELkZIzzXL/tm/F/wh8V28LHwqdQ/4lguhcfa7fyv9Z5W3HJz9xs/hTvjj"
+        @"+0/d/FD4fXXhCbwbb6WlxNFL9oTUGlK7HDY2mMZz06187nIPSgBAa/U/xNoGoeKv2dJ/DmleV9u1Hw2ltB5r7U3tAoGT2Ffl"
+        @"gAc9K+tND/bS1DS9FsdMX4e2sotLaOAOdVYbtihc48rjOKAJvhD4P1f9mHxHP47+JothpF7bNpkP9mSfaZfOdlkGVwuF2xtz"
+        @"nrj1rzf9sD4n+GPin410bVvC/wBtNvaad9ml+1QCNt/ms3AycjDV6vY+N5P2uJT8O77TU8Ix6eP7WF5BMbwuU/d+XsYIAD5u"
+        @"c57dOau/8MPacOf+FjXfH/UJX/47QB7z+zDz+z/4J/7BMX9a9Ir4yj/aMu/g7qKfCO38JwaxF4blGlrqL3zQtcBSBvMYRgvX"
+        @"puP1r7MU5ANAC0UUUAFFFFAAa5f4q/8AJOtd/wCvN/6V1Brl/ir/AMk613/rzf8ApUz+FnFmP+6Vf8L/ACZ8snrRQetFeMfg"
+        @"gUUUUAFFFFABRRRQAUUUUAFFFFABRRRQAUUUUAFFFFABRRRQAUUUUAFFFFABRRRQADqK+qPhZ/yTvQf+vKP+VfK46ivqj4Wf"
+        @"8k70H/ryj/lXZhN2fecCf7xV9F+Z01FFFd5+mBRRRQAUUUHoaAPNv2nWU/ADxsAQT/ZMvf6V8tf8E4ht+J3iUtx/xJh14/5b"
+        @"pXkfwf8AEkWmfHTQb3xBq7w6TBq4e6e5mYxLGGOdwORj8K+kf2n9S0r4r+FNK0f4NXNv4h1azvjc3kOjfLJHB5bLubhfl3FR"
+        @"9SKAPefiH8H/AIb/ABA1mLWPF3h2PUr6KAW6Sm7mjxGCSBhHA6sfzrV1KytPBnwxvbHw0gsYNI0mYWKBi/lCOJinLZJwQOua"
+        @"/L7xto3jvwXqUem+KYNX0m8liE0cVxMwZkJIDDDdMgj8KwG1bVGUq2o3hUjBBnfBH50AfR/wK+JHjL40fEvTvh38TNaOveGN"
+        @"Qjle6sWgigEjRRtIh3xKrjDqp4I6Uv7cnwx8DfDqPwifBmhrpZ1A3YuttxLL5mzydv32bGN7dPWvnzwXofiHxH4hg0nwvZXd"
+        @"7qsquYobU4kYKpLY5HYGtb4h+C/HnhEWR8baPqunC6Mn2X7a2d+3bv28npuXP1FAH1X+yT8Efhh44+C2n+IPE/hdNQ1Oa6uU"
+        @"ec3c8eVWQhRhHA4HtX0F8XLy68G/BTxFe+G5fsNxpGiyGxYAP5JjjwnDZBxgdc14Z+x78WPh14S+B2naL4j8X6ZpuoR3Vy72"
+        @"87sHUNISpOB3HNfUtrNZ6pp0VzC0VzaXUSyRtjcsiMMg89QQRQB+ap/ab+OWf+R2l/8ABdbf/G6s/DDx/wCL/iF+0d8P9S8Y"
+        @"6s2p3drqcEEMjQRxbY95bGEUA8k1+gPjPVvA/g3SV1XxRNpOlWLyiFZ7iFQpcgkLwvXCn8q+d/GVrB8Rf2k/h54x+HFtHrnh"
+        @"zRpYotSv9PjHk2ziZnIc8chWU9OhoAu/t4H5PB3+7e/+0K+YYGJ0u7H+w38q+nP29Tt/4Qwf7N9/7Qr5ehfFjcLnqjfyrGe5"
+        @"rAsq5Gm3LAEkqpH/AHyK4SwTz9QEG/CKHYk+wJruLVt+nyD+9Gn/AKDXBtHLZagUbhlbt3pwsVUfQ3ri9F3F9kBB2xFE3Y7H"
+        @"/HNY73c0Z+y3DPJEvYjnFWbeMLbIxUn/AFinK55zwDVGZ2YbDuBBxtYcr7ZrRTTI5HFDbkW5UC2Zi3X5+APb3qBnkiUKyxnP"
+        @"I9RTnlmjGxlGB6LSRQS3kqRxK7uxwM85ourBZvQ+vv8AgmyxYePN3P8Ax4df+3itv9rgj4Oww+PvhvjQvEniHU3h1W9U+cbh"
+        @"ChkIKS7lX5lB+UCsr/gnNazWcvj2Gddr7dPbHsRcYr5x/aaurmT47eNIJLiV4k1mfYjOSq/N2HQU07kNWdmbY/ab+ORGR43k"
+        @"/wDBdbf/ABuq+o/tIfGjULC50+88ZySW9zE0MyfYLYbkYFWHEeRwTXuX7GPxC+GXhf4RXGm+L9f0Ww1FtWmlWK7UF/LKRgH7"
+        @"p4yDXz9451jQrv8AaS1DXbK8tZNFfxMLlLhB+6MHnqd3T7uM9qBF/wDZK8IeH/G3xpsNA8U6cL/TJbW4d4WkeMFljJU5Ug8H"
+        @"3r7XH7MvwNI/5EmL/wAGNz/8cry/9rL4n/DHXfgxqGn+DvE+jXGrtdW7RpZfLKVEgLYIUcY6818VHV9Vz/yEr3/wIf8AxoA/"
+        @"SYfsx/A49PBEf/gwuv8A45Qf2Y/gcOvgiP8A8GF1/wDHKrfsRTzT/s46BLPK8shmu8s7Fif9Ifuai+MfxQ8DeJ/APibwZ4Z8"
+        @"WWF/4mvrOaxsrC2kbzpbg/KI14HzZ460Adl8O/g/8N/h/rMuseEfDsem30sBt3lF3NJmMkEjDuR1UflXelgVODnivzFPwY+P"
+        @"Gf8AkUPE/wD38P8A8XX0X+yvr1t8H/COraL8XdU/4RjVL2/F1aW+qSN5kkPlqm9cZ+XcrD6g0AfNf7Q//Jyvir/sOt/6Etfq"
+        @"IvSvyu+NWq6brvx98Q6vpF5Fe2F3rJlgniOUkUsuCPav1RXpQAtFFFABRRRQAGuX+Kv/ACTrXf8Arzf+ldQa5f4q/wDJOtd/"
+        @"683/AKVM/hZxZj/ulX/C/wAmfLJ60UHrRXjH4IFFFFABRRRQAUUUUAFFFFABRRRQAUUUUAFFFFABRRRQAUUUUAFFFFABRRRQ"
+        @"AUUUUAA6ivqj4Wf8k70H/ryj/lXyuOor6o+Fn/JO9B/68o/5V2YTdn3nAn+8VfRfmdNRRRXefpgUUUUAFB5FFB4BoA/Pv4nf"
+        @"speLPCfhXXfGF34m0Oe20+KS7eGJJQ7KDnAyuM81rf8ABOHn4m+JAecaMOv/AF3SrOkftBeMPi34qi+FPiHTNFtNG8RXJ0y6"
+        @"nsopFuI42JBKFnKhuO4I9q6L4h+G7L9k7Tbfxh8P5bjVL7Wpv7NuI9ZIkjSPaZdyiMIQ2UA5JGM0AcJ/wUTwPjNpWB/zA4v/"
+        @"AEbLWT4f/Za8Uaz8MLbx7D4k0WOzn0s6kLd0l8wIIy+3gYzgV5x8afidrvxW8UW3iDX7OwtbmC1W1VLNGVCgZmyQzE5yx71+"
+        @"hfwI0+LVv2bPCulXDOkN54dit5CnDBXiKkjPfBoA/Pj9nvx3YfDb4q6Z4u1Oyub21tI5laG3Kh23xMgxu44LV9F+MCP2wvsq"
+        @"eDh/wjp8Kbzdf2t83n/acbNnlZ6eQ2c/3hjvXY/8MW/DTHOveKf/AAIh/wDjVcf8R1H7If2F/h1/xNj4p8wXv9tfvPL+zbdn"
+        @"l+Vsxnz3znPQdKAPmf4yeAdR+GPjq58Janf217cwQxymW2DBCHXcANwB719TeFv2yfBukeGtL0qXwp4gkks7OG3d1eHDFEVS"
+        @"R83TivlT4uePdW+JfjW48V63a2dteTxRxslorLGAi7RgMSe3rX0h4u/Zg8CaR8DL3xzbavr76jBoI1FYnmiMRk8oPggJnbk+"
+        @"tAGt4q+IWn/tV6Yvwz8J2N3oF/BKNVa61Mq0JjiBQoPLJbcTKD0xwa1/go3/AAzv4p034TeIx/bOp+Lb9Lq1vLA4hgVsQ4cP"
+        @"hs5QngdDXyV8GfiTrXwr8WyeJNBtLG6u3tHtSl4jMm1ipJwrA5yo719bfANf+GhNesviv4wzp+s+E9QS1soNM+S3lVQJQZA+"
+        @"5idzkcEcYoAX9vph/wAUX9L7/wBoV8tQNm1mHqp/lX2d+19oen67B4etLrclwiXT28qjlceVn2x04NfOPhv4VX+ptKp1m2ig"
+        @"K5jlFvIxcH24wR9awlJcxtCLsmcJpzO9qqICzNEgAHUnpTNa0mH50vEAuIwMsrdOhx717VofwosdIuIvI1htRvI1UKskIiQc"
+        @"9RyST29q8u+KVtdaL4uvbG8QLK7Bx1wVI4I9aUXzOyLmrasTTfCF0ttbNCxMd3EJDuOHUnoR/n0rVX4ayXTLNcXJdyNr7lAD"
+        @"D8O/vUnhDxXFqFtFbaxc21u9sFjjcoRlAOOfXtXpVve21xZiS2mSWM9HRgQa4a05wlY9ajTpzgmeKfEPwbbaVowntg5lRhuG"
+        @"c5FJ4f0eDQtIh1jUZRAluqySDaSxJ5AGeM9BgZJr0TxVJB5ZDqHJ6LjOTXnnjjTJ7rRorbzXz5vmY3EgH6VVOq5JRkzKpBU2"
+        @"5RR9A/8ABPO/k1XU/iNqLpsE0liVXsq/6RhfwGK8u1z4S6t8Xf2mviPo+kapY6fLY389y73YcqwMoXA2g8816X/wTmtxaXXx"
+        @"BthJv8v+zwT6HFxmtf8AZy/5PG+L31l/9KEr01a2h40r31PPR+xN43HTxh4d/wC+Jv8A4mqWu/sb+MtI0S/1WfxZ4fkjs7aS"
+        @"4dESbcwRSxAyvXivvnI9awPiR/yT3xH/ANgq6/8ARL0xH5dfBrwBqPxN8d23hLTb+1sri4hllWW5DFAEXcQdoJr3f/hiXxt/"
+        @"0N/hz/vib/4muN/YP/5OM0r/AK8rv/0Sa/R+gD5C8N/GLRv2bdHh+EPiTSb/AFnU9ILSy3mnMggkE5MyhQ5DcBwDkdQawLL4"
+        @"F694I1yP45X2t6bdaRps/wDwkMlhCsn2h4c+b5YJG3fhsdcZr2n4r/s0eCPiP44vPF2tavr1ve3ixo8drNEIwEQIMBkJ6KO9"
+        @"eG6X8cfFPjbxVD8ENT07SIfD+pXX/CPy3NvHILpbfd5W8MWK79q5ztIz2oA95+BX7Qvhz4seK7nw9pOgarp81vZtdNJdGMqV"
+        @"DKuPlJOfmH5V8+f8FIPl+JnhzHH/ABJj0/67vXX/ABB8Gab+ypo0XxA8Az3WqalfzjS5YtZZZIVicGQsBGEO7Ma98YJ4qP4d"
+        @"+G7L9rPTbjxh8QZZ9LvtGm/sy3j0YiON4yolywkDndlyOCBjHFAHxtpH/IWtP+u6f+hCv2MXpXzRb/sZ/DWC4jmTXvFG6Nww"
+        @"BuIeoOf+edfS69KAFooooAKKKKAA1y/xV/5J1rv/AF5v/SuoNcv8Vf8AknWu/wDXm/8ASpn8LOLMf90q/wCF/kz5ZPWig9aK"
+        @"8Y/BAooooAKKKKACiiigAooooAKKKKACiiigAooooAKKKKACiiigAooooAKKKKACiiigAHUV9UfCz/kneg/9eUf8q+Vx1FfV"
+        @"Hws/5J3oP/XlH/KuzCbs+84E/wB4q+i/M6aiiiu8/TAooooAKKKD0NAHmel+FPghpOsQ6rp2k+B7PUbaXzYriIW6SRuD94EH"
+        @"INbHixfhl4ss4bPxNN4W1i3hk8yKK8mhlVHxjcATwcHFflNq/wDyFbsAD/Xv2/2jVXNAH6fnwD+z728N/D//AL923+Nej6FD"
+        @"o2m6BawaMlnbaTbwAW6220QJEBxtxwFx+FfmD8Mfgn8Q/iNoc2t+E9Ht7yyhuDbu8l7FEQ4AYjDsD0Yc1+g3gjwtrWmfs72H"
+        @"g+8tUj1iHw61i8IlUqJjCy7dwO3qRznFAHPftTeMJ4fgrq8ngXxJ/wAT0S2/2f8Asm7DXOPOTftEZLY25zjtmvHP2U93jh/E"
+        @"Y+OudaFkLb+yf+Eq+byt/m+d5PnY67Y9230XPauX+DXwx8Y/Av4g2HxL+JOmxaV4Z01JY7q5huY7l0aWNokAjiJY5d1HA4zm"
+        @"qX7bXxX8EfE6PwmPB+pzXx003f2nzbSSLZ5nk7cbwM52N09KAPrux+EfwZvrdbmw8BeELqFjgSQ2MLqcHnkAivg34leJ/i5H"
+        @"feItEk1bxenhuO4ubYWrNOLVbUOyhMEbRGFAGOmK+wP2D/8Ak3TSv+v27/8ARprt/wBpHj4C+OOT/wAgS57/AOwaAPhr9i3S"
+        @"fCWs/F24tPGlnpF3po0mZ1j1MIYvMDxgEb+N2C36197eC7f4ceHI20vwf/wjWmrdTBzb6fLCnmyYwDtU8nAxX5Mk817p+yH8"
+        @"N/F3iP4h6D4z0nToZ9F0XWoft0zXEaNHtAc4Qnc3BHQUAfXn7Q2h3GteJfC+554NNhtb43Vwg4Ribcopz3bDY69DXEeI9SeP"
+        @"TymjeRbKMCC5nBKsV7/KRhewHevRf2hZNUFhpNpYWS3UdzI8c2JArRn5drYPBXqCc8cV43JpGri7+1+MbHW7e3hGIjZRxzwK"
+        @"vZjtywGMdRXn1qiU3c9PD4aU6aaJryCw0rw5DqfijWrqKaYCOG4so3aPzD90KuCR24bI4HrivOP2jbQWnhq1s5Li61C6sJAY"
+        @"b65A3yI+dy5GBwcHGOMV6VqPhTWvENi50XxJZ3lg4BMET+VIcdFzyBz9K8R+JGmeLGSfTrywuBNbzZeCQhmKY4cHOGHuKqlV"
+        @"i2rE1sPOKdzy7QNTlsdatLlg0kSHMyZ+8ncV6bf/ABS8PWlgi6ZFcXEpAGzyvLVfUk/4V5FfyTQO0LoY3HysGHzL7VThx5gB"
+        @"Gcgj9K6Z0YVHdnLTxFSmuWLPb7PV7TUyt2LqNwwzy4yPw7VgeM/EtlbQulvKk9zjaiqchT6n6V53odrquq6naaTpEE1zfXcq"
+        @"w28MK5eR2OAo+pr7S+Gv7LPgjwtosOt/Fe/TUL3arPZrcGO0hPXaSCGlb15A9AetZRw0Yu7Kr49Km3J2XVmR/wAE1tzN4/Lk"
+        @"lmNgST3P+kV9WaT4S8M6Tr19r+maDp1nq2oZ+2XkNuqyz5O472HJ5APNefeC/EPwd8GNPb+FdNstGS42id7SwZBLtzt3MBls"
+        @"bjjPqa9P0fVbDV7NbvTbyG6gbo8bZH0roU4vZnlYfMMLiW40qik/JnxZ+3B8RPHXhX4yW2m+HPF2t6TZNo8Epgs7x40Ll5AW"
+        @"wD1OB+VfRXgvUb/Vv2VbPU9TvJ7y9ufCbyzzzOXeRzbsSzE8kn1rxb9sD4H/ABG+InxWt9e8KaPb3lgmlw25ke+iiO9XkJG1"
+        @"2B6MOa9x8O6HqXhr9mWLQNXhWHUNP8LSW9xGrhwrrbsCNw4P1FUdh8X/ALB//Jxmlf8AXld/+iTXuP8AwUC8a+LfCEvgz/hF"
+        @"/Emq6MLoXv2gWVy0Xm7fI27sdcbjj6mvDv2D/wDk4zSv+vK7/wDRJr1H/gpj/rPAf0v/AP23oA+dR8afi1/0UbxR/wCDKT/G"
+        @"tf4CaZr0Pxy8I65q+nalFb/2xDc3F7cwOqAF9zSM7DAHOck15SOtfcXj79oT4V6t+z9qXhGx166k1efw+LKOE6fOqmbygu3c"
+        @"VwOQec4oA1f287u18R/CXTLLw/cw6vdJrMcjw2Lid1URSDcVTJAyRz05FUv2Ap4PDXw78QWviKaPR7iXVhJHFfuLd3XyUG4B"
+        @"8EjIIzXgv7HHxB8K/Dj4lahrfiy+ksrKbS3to3jt3lJcyRsBhASOFPPtVv8AbO+I/hH4leONE1TwjqEl7a2ummCZpLZ4ir+a"
+        @"zYw4BPBHSgDY+MHjn4wL8bNfi8OeI/GB0L+1iLT7FLM1v5W4Y2FcqV69OK/QNPuivl34E/tFfCjw58KPCvhnVdeuodTs7GK2"
+        @"niXT53CydMbguD9RX1EvIoAWiiigAooooADXL/FX/knWu/8AXm/9K6g1y/xV/wCSda7/ANeb/wBKmfws4sx/3Sr/AIX+TPlk"
+        @"9aKD1orxj8ECiiigAooooAKKKKACiiigAooooAKKKKACiiigAooooAKKKKACiiigAooooAKKKKAAdRX1R8LP+Sd6D/15R/yr"
+        @"5XHUV9UfCz/kneg/9eUf8q7MJuz7zgT/AHir6L8zpqKKK7z9MCiiigAoPIxRQehoA+Gfi1+yXD4R8D+IfGQ8dyXjafbyXYtv"
+        @"7LCeZg527vMOOvXFfJ7/AHjXtXj39pH4p+JNG1jwxqmqadLpt6sltMqWEasUJxww5HTrXihBJycfnQB9/f8ABOn/AJIzqv8A"
+        @"2HJf/RUVfRHibUTo/h7UtWEIm+xWktx5Zbbv2IWxntnGM187/wDBOr/kjOq9/wDiey9Of+WMVe8/Eg/8W98R9f8AkFXXb/pi"
+        @"9AHyjD8Z5P2mXHwdm8PL4XXWB5p1JLv7WYvI/fY8som7ds2/eGM55qf/AIYdtzz/AMLKl/8ABMP/AI9Xyj8O/GOu+AvFlr4n"
+        @"8OTww6laq6xPLEsigOhRvlPB4Jr7k/Yq+LfjT4oy+Kl8XXtrcjTRaG2EFskW3zPO3Z29fuL+VAHq3wK+Hi/C/wCHlr4RXVjq"
+        @"ot5ppftBg8ndvfdjbubpn1qD9pH/AJIL43/7Alz/AOgGvnf9qj4//En4f/GK/wDDXhvUrGDTobaCRElsUkYF4wzfMeete5fF"
+        @"69udT/ZX1/Ubshrm68KtPKVTaC7QBmOO3JNAH5gHrX0v+xN8X38I6zafDwaAt4viLWo83puihg3Iqfc2nd93PUda4z9kTwB4"
+        @"a+I/xTn8P+Kbea4sU0ua5VIbgxNvV4wDlecYY8V9k+Hf2Y/hR4d1+w13StO1SC/0+4S5t5BqMp2uhyDjoeR0oA2/j1o93daR"
+        @"Y67bWcmorphk8+wVC32iNwMjjkEbRgj8a868MavpMl01tpGp6no15Gf+PDUEeQIO4+b51H0Yitvxf+1J8P8Awp4z1TwnrWme"
+        @"IVv9OuzbO1vbRyRueMMCZAcc+leqfEnxlpXgHwTqHi7W47x9PsBGZlt4w8h3yKgwCQOrjvXLVwqqSvc7aOOlShyWueb3V9PY"
+        @"ELNpkMguTlrqCEYb/eI5/OqGo2ttc28iT2CzRSqY3V4s5RuozXWfBb43+D/izfalaeGLfWIpNOiSSY3tukYIckDG12yeDWd8"
+        @"W/2iPAvwy8Wf8I14itddkvfs6XG60tUdNr5xy0inPyntWSwKTvzGssxbVuU/P74q6Hd6V481XTVtLjbbTGNT5THK4+U5x6Yr"
+        @"m7bT7+S5hjjsrlnZwFAibkk9OlfrP/wlOmjwD/wmpS5Gmf2X/am0qPN8nyvMxtzjdt7Z6968N/4bL+E3/Pj4q/8AAGL/AOPV"
+        @"3Lax5zd3c8q/YB8FRS/ErxD4g1C0k87QbZYYPOjK7JpmdSwB7hUYZ/2q9O8a32peNfH82nxToAkzwWUMj7VyuePTcxB6+wr1"
+        @"T4MfFvwv8WbHUrzwzBqkUenSJFN9tgWMkuCRt2s2entXm3xd8MXnhnxSdbtG22d1cedDIpwYpc7ipH1GRXPib8q7Hx/GFOrL"
+        @"Dwkk3BP3kuxl6b8P9fljkutVSPRLKEnzLi+bZjHXC9T/ACrc8EeJNE8LeJbWx0AXd9HdzpBd3lwxRXBOP3cQ4HJHJ5xXF+Jf"
+        @"EuseIrkT6tftPt+5GDtjT6L0/HrXX/B3wTqGr67a6zd27w6ZaSCUPIpHnuPuqueozyTXPTtzJU0fI5ZLmxkKeXU2tdZPV26+"
+        @"SX4m3+0x8c7v4N3mhRL4Vj1qHVo5iJDfGAxtEUyMbGyMODXWx+JT4w/Z+m8UNZiybVfDk12bcSbxHvgY7d2BnHrgUvxZ+D/g"
+        @"r4n3On3Hi21vbltPR0txDdvEq7yCxwvUnaPyr40+J3xt8feBdd8Q/C3w9f2UXhnSJJ9HtIZLRJJFtlzGFMh5J29zzXon66eX"
+        @"/Ar4ht8LviJa+Ll0kaqbeCWL7MZ/J3b0253bW6fSvpC3X/hssF5z/wAIV/wiXA2f6d9q+1eufL2bfI987u2K+NMH2/Ou9+Ev"
+        @"xb8afC1dSXwjeWtuNSMRufOtkm3eXu243dPvtQAz47eAV+GfxK1HwcmqHVBZpC/2kweVv8yNX+7uOMbsdayPhl4aXxj4/wBD"
+        @"8KveGyXVb2O1NwI/MMe843bcjOPTIr7N+Enwt8I/HnwJY/E74jWd1e+JNUaSO5mtrh7eNlhkaJMInAwqKPcgmvmX4L2cGnft"
+        @"R+HbC2G2C28TrDEGbJCrMVAJ7nAFAHvQ/Yct8f8AJSZf/BMP/j1eDftKfCKP4PeJ9M0VNebWRe2RujKbXyNn7xk243Nn7uc5"
+        @"r9Px90V8I/8ABSH/AJKZ4b6/8gY/+j3oA+YdH/5C1p/13T/0IV+xi9K/HPSONUtCSAPPTqf9oV+xi9KAFooooAKKKKAA1y/x"
+        @"V/5J1rv/AF5v/SuoNcv8Vf8AknWu/wDXm/8ASpn8LOLMf90q/wCF/kz5ZPWig9aK8Y/BAooooAKKKKACiiigAooooAKKKKAC"
+        @"iiigAooooAKKKKACiiigAooooAKKKKACiiigAHUV9UfCz/kneg/9eUf8q+Vx1FfVHws/5J3oP/XlH/KuzCbs+84E/wB4q+i/"
+        @"M6aiiiu8/TAooooAKKKD0NAHlmk+MPgXrGtwaPpup+DLzUbmbyoreOGFpJJCfugbeTW14xf4XeDrKC98UW/hjSLaeXyopLq1"
+        @"iRXfBO0Hb1wCa+TtB+AHjb4T+Mrf4qeJb3RJ9C8P3Z1K8isriR7holJJCKyKpbnoWA966j4oeI7D9q3SbTwh8NknsdQ0ac6l"
+        @"cvrSiCIxFTFhTGXJbc44IHGeaAPL/wBsLxto118RrCT4b+I4BpQ0tBMNGuDFD53mSZyI8DdjbzjOMV5h4B8T+I7rxzoFtc6/"
+        @"qs0Mup2ySRyXkjK6mVQQQWwQQcYNeun9jL4rHrqvhT/wNm/+NVp+Ev2QfidpPirSdUudS8LtDZ30FxIEvJSxVJFY4zF1wDQB"
+        @"9heJ7H4eeGNFm1nxBp3h3TdPhZVkuLiziVFLMFXJ29yQK5rS/i58DNLMn9meMvCNl5uPM+zyRx78ZxnaBnGT+dXP2kvA+sfE"
+        @"T4Q6r4T0Kazhv7uSBo3unZIwElVzkqCegPavz7+N3wY8V/CNdJbxPd6TONVMwg+wzvJjy9m7duRcffGOvegDZ/bG8RaH4p+O"
+        @"mo6x4d1S11OwktLZUuLZ96ErGAwz7Gtj4SeFPilpPjHw14g8WaZ4kt/BttcwXN/cXzyGzSzGCWcMxXy9vqMYrwQHnmvt2L49"
+        @"eC/iF8NIfhFodnrUXiDWtJj0W1lurdEthcNEsYLMrlgmR1Ck47UAew6Z8VfgNptx9o0/xZ4NtJiu0yQNHG2D2yqg4r5b/bc+"
+        @"JNhr3jvRLnwL4xN3Zx6WUnbTb5wgk81zhtpAzgiuE+MP7PXjj4XeFE8SeIb7Q5rN7pLULZ3EjvvYMQcMijHynvVb4LfAjxl8"
+        @"V9DvdY8N3mjQW9ndfZpBe3DoxbYG4Co3GCKAMew+FnxU8S2EXiO08IeINTtr1fPjvRC0gmH97cTk9OtdD+zf4yFv8afD8vjb"
+        @"xHL/AGAjT/axqd08lvjyJAu9XJU/MVxkdcV9FeGfj74K+D/hK0+Fniiy1qfXPD1t9gvJLG3jkt2kGTlGZ1JX5hyVH0r46+G3"
+        @"g/VPiB44sPCWiS2sV/qDSCF7pykY2oznJAJ6Ke3WgD6v/acms/H2l6Lb/Ah4tXvbOeV9TXw18rxxsqiMyeXt4JDYz718l+Pd"
+        @"I8XaJr32Lxpa6pa6p5Kvs1AsZfLOdp+Yk44NfdH7IPwP8X/CbWvEF54mu9Inj1G3hihFlO7kFGYnduRcdRXP/tS/s6+Ofib8"
+        @"Tz4m8PXuhQ2X2CG323lzIkm9N+eFjYY+Yd6APfPhzPY2vwT8OXOpvDHYxeHbV7lpgNixi3UsWzxjGc181/th+L/hJrXwf+xe"
+        @"C9W8L3Op/wBpW7+Xp6RiXywH3H5VBxyKv+If2kPAmh/DDUPhjeWOvNrWn6NJoUssdtGbc3EcJgZlYyAlNwyDtzjt2r5S+Efw"
+        @"81z4neLP+EZ8Pz2MN59me43XkjJHtTGeVVjn5h2oAn+GPh34l6ytxc+A9M1+9htpUNz/AGczhA3JUPtI7A1+gL/FX4YXtrpz"
+        @"+O9Q03w/r1oiyT6Rq8gSeymZRkMh68HKnupB4zXivwt1K3/ZMtL7R/iWsl9ceIpEubI6IBOqpECrbzIYyDlxjGe9fN37QfjL"
+        @"TPH3xh1zxZokd1FYag8JhW6QLINsKIcgEgcqe9BMoxkrSVz7I0j9o/4M6zq0Fpo/hXWdR1e4k2W9tBosTTTP2C/PjJx610+j"
+        @"fGueHxDOPHnhK6+HvhsW+LK+12QRvdXG4fuwB8q4TJxknivEvgj+y38RfCPxQ8N+K9T1Dw5JYafdrcTLBdStIV2n7oMYBPPq"
+        @"K6v/AIKPcfDbw1jj/icN/wCiHotYUacYfCrHsjfHP4Qkf8lE8O/+BYrfjtfAuraN/wAJSLHQrywuIDeG/NrG6yR43GQsV5GB"
+        @"nJr88fg9+z144+KHhV/Evh2+0OGzjuntSt5cSJJvUKTwqMMfMO9e+yfHvwX8PfhpP8Itbs9al1/RdJk0W6ltbdHtmuFiaMlW"
+        @"ZwxTJ6lQcdqCz2zwt4k+CfinWI9H8PXng/U9QkVnS3toIWdgoyTjb2FeK/tz/DDW/ED+Ef8AhAvBUl4IBefazplko27vJ2b9"
+        @"oHo2M+hrxf8AYPOf2i9K/wCvK7/9FGvtP43/ABn8J/CNtJXxNa6tcHVBMYPsMKSY8vZu3bnXH3xjr3oA/NzWT448E37+HNTn"
+        @"1zQ7m2AZrJriSEx7xuB2hsDIOfxr9NPDdl4S0TwDpfiXVLHR7JbXTILqe+lto1aPESlpC+M55znrX51/tJeONH+Ivxd1XxZo"
+        @"UV5FYXccCxpdRhJAUhVDkAkdQe9foR4i8O33i39nibw1pjwJe6n4cjtoGnYrGHaBQNxAJA/A0AeSftSeLLb4meA7LQ/hDr7e"
+        @"Idcg1FLme20O5ZpltwjqzttI+UMyD6kV8uaj8IPjfqcyS6l4K8WXroNqtcRPIQM5wCxOBmvqP9k/4AeNfhZ8Q77X/Ed7ok9p"
+        @"Ppr2qLZXEjuHMiMCQyLxhT3r6hIyCMCgD53+D/iT4R+Fvhz4c8M+Mb7wtp3ibT7OO3v7S+iiFzDOOqvlc7s4r6IX7oxXxh8V"
+        @"v2XPiJ4p+L2t+LdO1Dw4mn32pm6iSa6lWQISDyBGQDx619nrwoFAC0UUUAFFFFAAa5f4q/8AJOtd/wCvN/6V1Brl/ir/AMk6"
+        @"13/rzf8ApUz+FnFmP+6Vf8L/ACZ8snrRQetFeMfggUUUUAFFFFABRRRQAUUUUAFFFFABRRRQAUUUUAFFFFABRRRQAUUUUAFF"
+        @"FFABRRRQADqK+qPhZ/yTvQf+vKP+VfK46ivqj4Wf8k70H/ryj/lXZhN2fecCf7xV9F+Z01FFFd5+mBRRRQAUHgUUUAfnt8Tf"
+        @"2rPGXirwvrvhC98OaBDaX8UlpJLCJvMVScZGXIzx6Vt/8E4Ofib4kOP+YMP/AEelfTEvwW+BryM7+DfDZdmJYlupPX+Kt3wR"
+        @"4H+Gfgm/nv8Awro+i6Tc3EXkyyW8gBdMg7TljxkA/hQB5B+1J+0L4n+FHj6y8PaNoej31vPpyXTSXfm7wzO64G1gMfKK9c8I"
+        @"+NNQ1n4IWfjye0tkv59DOpNAm7yhIImfaMnO3I9c0eNPAXwv8Z6pHqninRNE1W8jiEKTXEgLBASQvDdMk/nW9Y2Xhax8Nx+G"
+        @"7RdOh0iO2Nqlosq7BFtK7OvTBIoA+LP+G2PH/wD0Knhn8p//AI5XS+BmP7YRu18cD+wB4U2G0/sb/lt9p3b/ADPN39PIXGMf"
+        @"eOe1e6f8KT+Bf/QmeG/++/8A7Kur+H3gjwJ4PN6fBei6bppu9guvsZzv27tm7k9NzfmaAPBv+GJ/AP8A0Nfib84P/jdU9b/Z"
+        @"t8KfCLSLv4m6Jr2tX2p+GIm1S1trsxeTLJF8wV9qBtpxzgg+9cR+2H8WPiN4S+OOo6L4b8X6lpmnx2ts6W8DgIpaMFjyO55r"
+        @"hfhP8WPiF4z+JPh7wr4u8X6jqmgarqEVpqNncyL5U8Dth0bgcEcdaAK/xt/aM8UfFTwfH4Z1jQtGsbaO8S6Elp5u/cqsAPmY"
+        @"jHzHtX0F/wAE3/8AkmPiX/sMj/0QlYP7aXw5+GfhX4RW+p+EfDuj6fqDatDE0tq2X8spISPvHjIH5Vvf8E3v+SZeJP8AsMj/"
+        @"ANEJQB8w/tOx+b+0X4xjOQG1ZlyPcKK+jvEvwQ8Pfs+aDcfGHwxq+qatq3h8K9vaaj5f2eXzmEDb/LVW4WViMEcgds17v4n+"
+        @"Dfww1rUb7XdU8FaVealcFppriRGLu+Op568V8dfArxx48+IPxX0Xwf8AEbW9T1rwrqDTC/stQGIJQkLum/gdHRCOeoFAH0H+"
+        @"yf8AHXxF8XtZ16y1vR9KsE023hljaz8zLF2YEHex9O1YP7TP7SHir4W/Er/hGNI0LRb21+ww3PmXQl37nLZHysBj5R2r3L4f"
+        @"eBPh/wCELm7n8GaHpemzXKKtw1ocl1BJAPJ7k1U8cfDb4Y+Kdc/tTxZ4d0fUNR8pY/Numw+wZ2j7w45NAH5m6b/xXnxXtv7R"
+        @"H2X/AISHXF+0fZ/+WXnz/Ns3Z6bjjOa+rvGPw20r9lvRz8T/AAffXutal5q6b9m1bb5HlzZLN+6CtuGwY5xyeK940v4H/COx"
+        @"vrXUrDwLo0VxbypPBMiNlXUhlYc9iAa8/wD+CgX/ACQM/wDYXtf5SUAfHXx5+MWufF+/0u81vS9NsH02KSKMWe/DByCc72Pp"
+        @"2rzVPvr9alt7S5uATBbyygdSiFsflUcscsEpjlR45F6qykEfgaAP2OsSPscH/XNf5CuA+O3wl0X4uaFYaRrWp6hYRWV0blHs"
+        @"ym5mKFcHeCMYNfAbfG344Qw7m8a+IkjUdWGAB9dtR2/x2+NdwxWDx3r0pAyQhDY/JaAPb/GXxA1P9lbV1+Gng2ytNb06eJdU"
+        @"a51bd5wklJRl/dFV2gRAjjPJrTvv2f8Awz8RvAV18YtV1rWLTV9b02XXJ7S2MX2eOZo2kKLuUtsyMcknHeui/Zf8J6N8Xfhx"
+        @"P4p+KujR+Jtej1GWzS81JD5ogRUZU4x8oLufxNfPXxn+Jvj3wr8QPFPgbw94o1DTvDen3txp9pp0LARQ2wJURKCM7QvHWgDg"
+        @"Pg74/wBT+GXjm38WaTZWl5dQQyRLFdbvLIddpJ2kHv610Xx7+Nev/GBtGOuaTpmnnSfO8r7GJPn83ZndvY9PLGMepq9+x54a"
+        @"0Lxb8cdO0XxJpdvqenyWty7284JUlYyVPHoa+47n4FfBO22+f4F0CLd03grn82oA/LsA56V9g/BD9qXxhrnjPwl4Gn8PaDFZ"
+        @"XNxb6c8yed5oTATcMvjdgemK+hofgN8F5oxJD4B0KRD0ZVJH6NX5u6ldXvhz4k3l14ckksbrT9UlNk0A+aIpKwTb16YoA/XE"
+        @"HgUE4BNfl5cfHL43W6B5/HPiCJScAvhRn8VqEfH74yEgf8LC1r/v4v8A8TQB9EfE/wDar8Z+FPixrPhCy8O6BPaWGpG0jmmE"
+        @"3mMoIGThwM89hX2Cv3RXz/8AB34ffDPxn8N/Dni/xfoOjap4j1Ozjur6+uW/fTzHq7fMOePSvoEAAcdKACiiigAooooADXL/"
+        @"ABV/5J1rv/Xm/wDSuoNcv8Vf+Sda7/15v/Spn8LOLMf90q/4X+TPlk9aKD1orxj8ECiiigAooooAKKKKACiiigAooooAKKKK"
+        @"ACiiigAooooAKKKKACiiigAooooAKKKKAAdRX1R8LP8Akneg/wDXlH/KvlcdRX1R8LP+Sd6D/wBeUf8AKuzCbs+84E/3ir6L"
+        @"8zpqKKK7z9MCiiigAoPQ0UHoaAPyE03QtT8TeNk0DRbYXOoX160NtFuVN7ljgZbAH416X/wy98bv+hNH/gwtv/i6yv2eP+Tl"
+        @"vCn/AGHV/wDQmr73/aB+Ldn8IPDem6xeaJPqyXt39lEcU6xFDsL5yQc9KAPh3/hl743/APQmj/wYW3/xdH/DL3xv/wChNH/g"
+        @"wtv/AIuvd/8Aht7Qf+hA1H/wYx//ABNXvD/7Zuiavrun6UngTUImvbqK3Dm/jIUu4XONvOM0AfL3jr4E/FHwT4auPEfiXw2L"
+        @"LTLZkWWb7ZBJtLsFX5VYk8kDpXv3/BM//XePOn3bD/24r179uT/k23xBj/nvaf8ApQleQ/8ABM//AF3jz/dsP/bigDy79vAZ"
+        @"/aL1X/rytP8A0UK5bU/gH8VNN8Hy+Lbzw0I9GhsxfPcfbYDiHaG3bQ+7oc4xmvqr9oP9mPVfid8TLzxda+LLLTYriCGIQS2b"
+        @"yMCiBc7gwHNee/Ej9pfSj8N9b+Fn/CKXv2mLTpNE+3fa02Fo18oybNucErnGc0AfJBr6z/Yn+L3w++HXgbWtN8X67/Z11dam"
+        @"J4U+yyybk8pFzlFIHINfJZ60qkg0AfsJ4U1/SvFHh2x8QaJc/atOvohNbzbGTep74YAjp3FeY/tn/wDJtPi7/ctv/SqGvAPh"
+        @"B+1lpHgz4eeH/CM3g2/vJtOtltmnS9RVc5PIBXjrX1T8cPBlx8RfhZrHg+2vo9Pl1FYgtxJGXVNkqScgEE524/GgD4p/Yi+J"
+        @"Pg34ca94mufGOrf2bFe2sEdu32eSXeyuxI+RTjgjrXQfH7wR4l+Pfj3/AITz4V6cNe8PG0jsvtZlS3/fR7t67JSrcbl5xjmv"
+        @"O/2h/gNqHwe03SL298RWurDUppIlWG2aIpsUEk5Jz1r6q/4J/DPwDH/YXuv5R0AW/CH7QXwm8JeFNI8K694n+yato1jDp99b"
+        @"/Yp38qeFBHIm5UIOGUjIJBxxXmH7YHxs+Gvj74Rf2F4V8Rfb9Q/tGCbyvsk0fyKHycuoHcU/xl+xxrev+L9Z1yPxzp8Cajfz"
+        @"3axtYOSgkkLBSd3OM4rJ/wCGIde/6H/Tf/BdJ/8AFUAZn7EXxY8B/DjQfEtr4x1w6bLe3MEluv2aWTeqowJ+RTjkjrVD4y/C"
+        @"zx18YviXq3xJ+Hmi/wBs+F9XaJrG9NzHD5ojiSJ/kkZXGHjccjtXRf8ADEWvDp4/03/wXSf/ABVbenfHPT/2eLCP4N6l4eud"
+        @"fu/DwKSahb3KwxzecTOMIwJGBKF5PUZoA7T4l/GH4e/En4c6v8OvB2vnUvE2s2n2KxszbSxebMcfLvdQo6HkkCud/Yo+EXxA"
+        @"+HfjfXNR8X6F/Z1rdaaIYX+1RSbn81WxhGJHAPWvmj9mGTzf2ivB0mMbtWVsfUMa++f2gvi5Z/CDw7pusXmiT6ql9dm2EcM6"
+        @"xFCELZJIOemKAPTj0r8+fj78BPipqfxL8ZeLbPwyJNGlv7m+S4+2wjMOS27aX3dB0xmvTv8Aht7Qjx/wgGpf+DGP/wCJr3uT"
+        @"xHF4w+A114phtHtI9U8PTXSwu4Zow8DHBI6/WgD4e/YP/wCTi9K/68rv/wBFGvoX9uT4W+OPiRJ4SPg7RRqX9ni8FyftEcXl"
+        @"+Z5O377DOdjdPSvkT9nz4hW3ww+Jtn4tutMl1KK3gmiMEUojYl025yQRxmvps/tvaF38Aal/4MY//iKAPZv2VPCeveCPglo/"
+        @"hzxLYix1O3luGlh8xX2h5nZeVJByCD1r4Z+FH/J2ejf9jYf/AEe1fQP/AA29oP8A0IOpf+DGP/4mvlXwh4yg0L4x2PjuSxkm"
+        @"httY/tE2qyAMV8wvt3YxnnrQB9k/8FFf+SMaTyf+Q5F/6Jlr4Br7R1nxvB+1tar8PNHsJfC0+nt/azXd3ILlHVP3ewKgUgnz"
+        @"Qc57H1rIH7EOug5/4T7Tf/BdJ/8AFUAeReB/2fvix4g03SfEmk+Fxc6XeCO4gm+2wLujJ67S+R06EV+nS9K5f4U+F5fBnw60"
+        @"HwrcXaXkul2SW7TohVZCvcA8iupoAKKKKACiiigANcv8Vf8AknWu/wDXm/8ASuoNcv8AFX/knWu/9eb/ANKmfws4sx/3Sr/h"
+        @"f5M+WT1ooPWivGPwQKKKKACiiigAooooAKKKKACiiigAooooAKKKKACiiigAooooAKKKKACiiigAooooAB1FfVHws/5J3oP/"
+        @"AF5R/wAq+Vx1FfVHws/5J3oP/XlH/KuzCbs+84E/3ir6L8zpqKKK7z9MCiiigAoPQ0UHoaAPy6/Z4/5OW8Kf9h1f/Qmr6c/4"
+        @"KP8A/JMfDX/YZP8A6IevmP8AZ4/5OW8Kf9h1f/Qmr6u/b/0DXfEHw68PW2g6LqWrTR6sXkjsrV52VfIcZIQEgZOM0Afn9XQf"
+        @"Df8A5KF4c/7Ctr/6OSrn/CsviR/0T/xZ/wCCa4/+Ird+H/w4+INv460C4uPAniiGKPU7Z3eTSJ1VVEqkkkpwAO9AH2/+3J/y"
+        @"bZ4g/wCu9p/6UpXkP/BM/wD13jz/AHbD/wBuK9e/bk/5Ns8Qf9d7T/0pSvIf+CZ/+u8ef7th/wC3FAFn9qP9oP4ifD34wX/h"
+        @"nw7c6WmnwW1vIiz2SyOC8YZvmJ9a+ONXvrjVdVu9TuihuLud55doABZ2LHA7DJNfqf4xl+EK67IPGEvgZdW2L5g1V7UXG3Hy"
+        @"58w7sY6Vyvx78F+BYPgT4u1TSvCvh2KRdEnmt7m2sIQR8mVdGUfQgigD8z8UY+n517j+xY/hBPi9cnxq+hppn9kzbTq5iEPm"
+        @"b48Y8z5d2N2O/WvtEz/s8Y/4+Phd/wB/LH/GgD8w7IYvYP8Arov8xX7HoflUYPT0r8y/jh4E8Ran8W/EmpeDPBuq3ugz3zPp"
+        @"9xpOmSS2kkeBhomjUoVznlTivQP2W4fjMvx28NHxVD49TRw0/wBoOpR3Yt8fZ5Nu/eNv3sYz3xQB3v8AwUp/5Fjwb/1+3P8A"
+        @"6LSuy/4J+/8AJA+o/wCQvdfyjr3TXfD+ha9HFHrmjadqiQktEt5bJMEJGCQGBxmsdtc+HXgc/wBiPrHhXw0f9d9ia6gtD838"
+        @"ewkdcdcc4oAv/EHUrrRvAfiDWLFkW6sdMubmEuu5Q6RMy5HcZA4r4E/4a5+MI/5fNEP/AHDV/wAa+6z4++HGqf8AEsHjTwpe"
+        @"m7/cC2GqW8nnbvl2bdx3ZzjHfNeL/tl/DjTH+Dm3wZ4FtG1P+07fjSdJBn8vD7v9Wu7b0z26UAfPn/DXXxhP/L5on/gtX/Gv"
+        @"HviH4t1jxz4wvvFOvPA+o3xQzGGIRodiKgwo6cKK+pf2NdA8LeG9E8RxfFrR9H0a6nuYWsE8T20du8iBG3mIXABIBIzt4zjN"
+        @"eVftGeB9W1r4069qfgDwhfal4ameA2VzommvNZSAQxh/LeJShw4YHB6g980Ac5+yyMftCeCjkf8AITTv/stX6KfFn4Y+F/ih"
+        @"o9lpnimK7kt7Of7RELe4MR3lSvJA5GDWjongbwbp72l7ZeEdCtLyEK0c0OnxJIjY6hguQa0/EHiDQvD1vHca9rWm6TBK+yOS"
+        @"9ukgV2xnALkAnHOKAPET+yL8HgM/ZNb/APBk3+FeG638YfGfhf4jXHwY0q4sF8KWepf2BDG9qGnFoXEWDJnJbaT82OvNfceh"
+        @"a3o2v2ZvdD1aw1S1DmMzWdwk0YYYJXcpIzyOPeuU+JHg/wAJ/wDCLeIta/4RnRv7TFjc3AvPsMfnCURswk34zuBAOc5zQB80"
+        @"ftR/s+fDr4e/CC/8TeHbbU01CG5gjRp71pECvIFbgj0riP2MPhD4N+KaeKj4rivZDpptPs/2a6MWBJ527OAc/cX9ai/Y/wBc"
+        @"1rxj8cNO0Pxbq9/4g0qW1uXkstTuHuYHZYyVJRyVJB5BxxX31oPhzw/oHnf2Homm6X5+PN+x2qQ+ZjON20DOMnGfU0AeJf8A"
+        @"DI3weH/LnrZ/7iTf4V+fniyyg07xRqun2wYQW17NDGGOSFWRlGT3OAK95/bO8ZeLtH/aE12w0nxTrdhaRw2pSC2v5I41JgQn"
+        @"CqQBkkmvn20t9Q1jU0t7aC6v7+6lwkcSNJLNIx6ADJZifxoA+j/+CdIP/C5dW4J/4kcvb/ptFX36TwevAr8pNE8G/GDQ7prv"
+        @"RfCnjrTbhk2NLaaddROVPOCVUHHA4r7U/YdTxwngHXR45j8QrenVB5A1hZhJ5fkp93zeduc9OM5oA8n+Ln7SnxO8NfGbXvC2"
+        @"mXWkrp9lqhtoRJYKzBMgctnk89a+316V+b3x48BeOL/9oXxNqNj4N8R3VnLrTSR3EOlzPG6bl+YMFwR71+kK/dFAC0UUUAFF"
+        @"FFAAa5f4q/8AJOtd/wCvN/6V1Brl/ir/AMk613/rzf8ApUz+FnFmP+6Vf8L/ACZ8snrRQetFeMfggUUUUAFFFFABRRRQAUUU"
+        @"UAFFFFABRRRQAUUUUAFFFFABRRRQAUUUUAFFFFABRRRQADqK+qPhZ/yTvQf+vKP+VfK46ivqj4Wf8k70H/ryj/lXZhN2fecC"
+        @"f7xV9F+Z01FFFd5+mBRRRQAUHoaKDyKAPyh+F/iPT/CHxp0fxNqqztY6bqv2icQIGcqGOdoJGT+NfaI/bI+EoAH2TxRx/wBO"
+        @"Ef8A8drlrn9iXQ7i6lnbx7qQMjlyP7Pj4yc/36j/AOGH9C/6H7Uv/BfH/wDF0Adb/wANkfCX/n08Uf8AgDH/APHaP+GyPhL/"
+        @"AM+nij/wBj/+O1yX/DD+hf8AQ/al/wCC+P8A+Lo/4Yf0L/oftS/8F8f/AMXQBh/tLftI/D74ifB/VfCmg2+upqF3JA0ZubRE"
+        @"jwkquckOT0B7VY/4Jn/67x5/u2H/ALcVq/8ADD+hf9D9qX/gvj/+Lr1r9nX4HWPwak1w2XiC51b+1hAGE1ssXl+V5mMYJznz"
+        @"P0oA8i/ac/Zy8f8AxH+Ll94p0CfQo7Ce3giQXV06SZSMKcgIe/vUPxI/aK8An4Na18NPs+tjW4tHfR2b7KnkeekflEht+dm5"
+        @"Tzjp2r7BbpXypr/7GOi6xruoatJ461GJr26luCgsEIQu5bGd3OM0AfChPNC/eHTrX27/AMMP6F/0P2pf+C+P/wCLpR+xBoWf"
+        @"+R+1L/wXx/8AxdAHtX7LziP9nfwbI2cLpSscexauB/4bI+EoP/Hp4o/8AI//AI7Xs3w58JxeDfh7pXg+G9kvItOtPsy3DxhW"
+        @"cc87QTjr6182f8MQaEef+E/1Ln/qHx//ABdAHWn9sn4S/wDPp4n/APACP/47Xyb+1T8QtB+JnxR/4SXw5HepZfYIbfF3Esb7"
+        @"kLZ4DHjkd6+hf+GH9C/6H7Uv/BfH/wDF0f8ADD+hf9D9qX/gvj/+LoA+PPAOqW2ieOdB1m9EhtbDUre6mEagsUjkVmwOMnA4"
+        @"5r9HvhN+0P4D+Jniv/hGfDtvraXv2eS43XdqkabUxnkOTn5h2ryX/hh/Qv8Aof8AUv8AwXx//F13nwL/AGatM+FXjoeKbTxX"
+        @"eanJ9kltvIltFjGH285DHptoA8e/4KU/8jR4N/68rn/0Yle+/sX/APJtPhH/AHLn/wBKpqi/aI+A2n/GLUtIvb3xFdaSdMhk"
+        @"iVYbZZd4dgcnJGOldz8H/BUHw7+HWleDba/l1CLThIFuJIwjPvleTlQSBjfj8KAOtrxD9r74WeJfit4Q0bSvDMmnR3FnqBuJ"
+        @"TeTNGu0xsvBCtk5Ir2+igDyL9k/4c6/8L/hlP4d8SPYveSalLdA2cpkTYyRgclV5+U9vSuR+MH7TXw60r/hKvA91ba//AGpB"
+        @"HdaczJZoYjLsZMhvMztyeuPwr6KI4r5k+IH7Imj+MPG+teKJvGt/ayapeyXTQJYowjLnO0EtzigD5S/Zi8eaJ8OPi3Y+KfEC"
+        @"Xj2EFtPG4tYw8mXjKjAJA6+9fXn/AA2T8Jf+fTxP/wCAEf8A8drkv+GH9C/6H7Uv/BfH/wDF0v8Aww/oX/Q/6l/4L4//AIug"
+        @"D5q/aX8b6N8RPjBqvivQEu00+7jgWMXUYSTKRKhyASOqnvUH7Nf/ACXvwR/2Grf/ANCr6c/4Yf0L/of9S/8ABfH/APF1u/D3"
+        @"9kXR/B3jjRfFMHjW/upNLvI7pYHsUVZChztJDcfWgD6bHQV5b8ZPjt4K+FOt2WkeJoNYkuLy2+0xmztlkUJuK8kuvOQa9THS"
+        @"vEf2hP2fdP8Ai94k0/WbzxLd6U1lZm1EcNqsoYb2fdksMfex+FAGHB+2J8J5p44UtPE+6RgozYx9Scf89a+igcjNfJNt+xLo"
+        @"dvcxTr491ImNw4H9nx84Of79fWq/dFAC0UUUAFFFFAAa5f4q/wDJOtd/683/AKV1Brl/ir/yTrXf+vN/6VM/hZxZj/ulX/C/"
+        @"yZ8snrRQetFeMfggUUUUAFFFFABRRRQAUUUUAFFFFABRRRQAUUUUAFFFFABRRRQAUUUUAFFFFABRRRQADqK+qPhZ/wAk70H/"
+        @"AK8o/wCVfK46ivqj4Wf8k70H/ryj/lXZhN2fecCf7xV9F+Z01FFFd5+mBRRRQAUUUUAFFFFABRRRQAUUUUAFFFFABRRRQAUU"
+        @"UUAFFFFABRRRQAUUUUAFFFFABRRRQAUUUUAFFFFABRRRQAUUUUAFFFFABRRRQAGuX+Kv/JOtd/683/pXUGuX+Kv/ACTrXf8A"
+        @"rzf+lTP4WcWY/wC6Vf8AC/yZ8snrRQetFeMfggUUUUAFFFFABRRRQAUUUUAFFFFABRRRQAUUUUAFFFFABRRRQAUUUUAFFFFA"
+        @"BRRRQADqK+qPhZ/yTvQf+vKP+VfK46ivqj4Wf8k70H/ryj/lXZhN2fecCf7xV9F+Z01FFFd5+mBRRRQAUUUUAFFFFABRRRQA"
+        @"UUUUAFFFFABRRRQAUUUUAFFFFABRRRQAUUUUAFFFFABRRRQAUUUUAFFFFABRRRQAUUUUAFFFFABRRRQAGuX+Kv8AyTrXf+vN"
+        @"/wCldQa5f4q/8k613/rzf+lTP4WcWY/7pV/wv8mfLJ60UHrRXjH4IFFFFABRRRQAUUUUAFFFFABRRRQAUUUUAFFFFABRRRQA"
+        @"UUUUAFFFFABRRRQAUUUUAA6ivqj4Wf8AJO9B/wCvKP8AlXyuOor6o+Fn/JO9B/68o/5V2YTdn3nAn+8VfRfmdNRRRXefpgUU"
+        @"UUAFFFFABRRRQAUUUUAFFFFABRRRQAUUUUAFFFFABRRRQAUUUUAFFFFABRRRQAUUUUAFFFFABRRRQAUUUUAFFFFABRRRQAUU"
+        @"UUABrl/ir/yTrXf+vN/6V1Brl/ir/wAk613/AK83/pUz+FnFmP8AulX/AAv8mfLJ60UHrRXjH4IFFFFABRRRQAUUUUAFFFFA"
+        @"BRRRQAUUUUAFFFFABRRRQAUUUUAFFFFABRRRQAUUUUAA619UfCz/AJJ3oP8A15R/yr5XHWvqb4VOH+HWhFTkCzQfiODXZg/i"
+        @"Z93wI/8AaKvovzOoooFFd5+mhRRRQAUUUUAFFFFABRRRQAUUUUAFFFFABRRRQAUUUUAFFFFABRRRQAUUUUAFFFFABRRRQAUU"
+        @"UUAFFFFABRRRQAUUUUAFFFFABRRRQAGuX+Kv/JOtd/683/pXUHpXK/Flwnw61vJ62rD88VM/hZxZk7YOrf8Alf5Hy2etFB60"
+        @"V4x+CBRRRQAUUUUAFFFFABRRRQAUUUUAFFFFABRRRQAUUUUAFFFFABRRRQAUUUUAFFFFABXt3wH8Y2I0lPDN/PHBcQuxti5w"
+        @"JUY52g/3gSePSvEaK0pVHTldHqZRmtTLMR7aCv0a7o+zFYHoc0uRXyLa+INetY/Ltta1GFfRLlwP51N/wlXif/oYtV/8C3/x"
+        @"rr+uR7H2647o21ov70fWuaM18k/8JX4o/wChi1b/AMC3/wAaX/hK/FH/AEMWrf8AgW/+NP63HsP/AF7of8+n96PrXNGa+Sv+"
+        @"Er8Uf9DFq3/gW/8AjR/wlfij/oYtW/8AAt/8aPrcewf690P+fT+9H1rmjNfJX/CV+KP+hi1b/wAC3/xo/wCEr8Uf9DFq3/gW"
+        @"/wDjR9bj2D/Xuh/z6f3o+tc0Zr5K/wCEr8Uf9DFq3/gW/wDjR/wlfij/AKGLVv8AwLf/ABo+tx7B/r3Q/wCfT+9H1rmjNfJX"
+        @"/CV+KP8AoYtW/wDAt/8AGj/hK/FH/Qxat/4Fv/jR9bj2D/Xuh/z6f3o+tc0Zr5K/4SvxR/0MWrf+Bb/40f8ACV+KP+hi1b/w"
+        @"Lf8Axo+tx7B/r3Q/59P70fWuaM18lf8ACV+KP+hi1b/wLf8Axo/4SvxR/wBDFq3/AIFv/jR9bj2D/Xuh/wA+n96PrXNGa+Sv"
+        @"+Er8Uf8AQxat/wCBb/40f8JX4o/6GLVv/At/8aPrcewf690P+fT+9H1rmjNfJX/CV+KP+hi1b/wLf/Gj/hK/FH/Qxat/4Fv/"
+        @"AI0fW49g/wBe6H/Pp/ej61zRmvkr/hK/FH/Qxat/4Fv/AI0f8JX4o/6GLVv/AALf/Gj63HsH+vdD/n0/vR9a5ozXyV/wlfij"
+        @"/oYtW/8AAt/8aP8AhK/FH/Qxat/4Fv8A40fW49g/17of8+n96PrXNGa+Sv8AhK/FH/Qxat/4Fv8A40f8JX4o/wChi1b/AMC3"
+        @"/wAaPrcewf690P8An0/vR9a5ozXyV/wlfij/AKGLVv8AwLf/ABo/4SvxR/0MWrf+Bb/40fW49g/17of8+n96PrXNGa+Sv+Er"
+        @"8Uf9DFq3/gW/+NH/AAlfij/oYtW/8C3/AMaPrcewf690P+fT+9H1rmjNfJX/AAlfij/oYtW/8C3/AMaP+Er8Uf8AQxat/wCB"
+        @"b/40fW49g/17of8APp/ej61zRmvkr/hK/FH/AEMWrf8AgW/+NH/CV+KP+hi1b/wLf/Gj63HsH+vdD/n0/vR9a5ozXyV/wlfi"
+        @"j/oYtW/8C3/xo/4SvxR/0MWrf+Bb/wCNH1uPYP8AXuh/z6f3o+tc0Zr5K/4SvxR/0MWrf+Bb/wCNJ/wlfij/AKGLVv8AwLf/"
+        @"ABo+tx7B/r3Q/wCfT+9H1tmjNfJP/CV+J/8AoYtW/wDAt/8AGl/4SvxP/wBDFq3/AIFv/jS+uR7B/r3Q/wCfT+9H1mzqBycV"
+        @"4/8AHjxjZPpjeGrCdJp5XU3JQ5Eag5259SQOPSvJbrxBr11GY7nWtRmQ/wAL3LkfzrNrOpiuaNkjyc24wljKDoUYcvNu2+gU"
+        @"UUVyHxIUUUUAFFFFABRRRQAUUUUAFFFFABRRRQAUUUUAFFFFABRRRQAUUUUAFFFFABRRRQAUUUUAFFFFABRRRQAUUUUAFFFF"
+        @"ABRRRQAUUUUAFFFFABRRRQAUUUUAFFFFABRRRQAUUUUAFFFFABRRRQAUUUUAFFFFABRRRQAUUUUAFFFFABRRRQAUUUUAFFFF"
+        @"ABRRRQAUUUUAFFFFABRRRQAUUUUAFFFFABRRRQAUUUUAFFFFABRRRQAUUUUAFFFFABRRRQAUUUUAFFFFABRRRQAUUUUAFFFF"
+        @"ABRRRQAUUUUAFFFFABRRRQAUUUUAFFFFABRRRQAUUUUAFFFFABRRRQAUUUUAFFFFABRRRQAUUUUAFFFFABRRRQAUUUUAFFFF"
+        @"ABRRRQAUUUUAFFFFABRRRQAUUUUAFFFFABRRRQAUUUUAFFFFABRRRQAUUUUAFFFFABRRRQAUUUUAFFFFABRRRQAUUUUAFFFF"
+        @"ABRRRQAUUUUAFFFFABRRRQAUUUUAFFFFABRRRQAUUUUAFFFFABRRRQAUUUUAFFFFABRRRQAUUUUAFFFFABRRRQAUUUUAFFFF"
+        @"ABRRRQAUUUUAFFFFABRRRQAUUUUAFFFFABRRRQAUUUUAFFFFABRRRQAUUUUAFFFFABRRRQAUUUUAFFFFABRRRQAUUUUAFFFF"
+        @"ABRRRQAUUUUAFFFFABRRRQAUUUUAFFFFABRRRQAUUUUAFFFFABRRRQAUUUUAFFFFABRRRQAUUUUAFFFFABRRRQAUUUUAFFFF"
+        @"ABRRRQAUUUUAFFFFABRRRQAUUUUAFFFFABRRRQAUUUUAFFFFABRRRQAUUUUAFFFFABRRRQAUUUUAFFFFABRRRQAUUUUAFFFF"
+        @"ABRRRQAUUUUAFFFFABRRRQAUUUUAFFFFABRRRQAUUUUAFFFFABRRRQAUUUUAFFFFABRRRQAUUUUAFFFFABRRRQAUUUUAFFFF"
+        @"ABRRRQAUUUUAe46v8EdPcFtK1m4gPZJ0Ei/mMGuQ1b4QeLbMk2y2l+o7xS7T+TYr6MpD1r1JYem+h+yYnhTLK+vJyvyf9I+S"
+        @"NU8NeINMJ+36NfQAdWMJK/mOKyTwcHqOor7MIzxisrU/Dmg6mpF9o9jcE93hXP59axlg10Z4WI4EjvRq/ev8j5Ior6P1L4S+"
+        @"DrvJitLiyY94Jjj8jkVzOpfA+I5Om69IvotxCD+qkfyrKWFmtjxK/BuY0/gtL0f+Z4tRXouo/B3xZbkm2axvF7bJdh/Jh/Wu"
+        @"d1DwL4vsc+f4fvSB/FEnmD/x3NZOjNbo8ivkmPofHSf3XOcoqa5tLu1Yrc2s8BHUSRlcfmKgBB6EGoaaPNnTnB2krC0UUUiA"
+        @"ooooAKKKKACiiigAooooAKKKKACiiigAooooAKKKKACiiigAooooAKKKKACiiigAooooAKKKKACiiigAooooAKKKKACiiigA"
+        @"ooooAKKKKACiiigAooooAKKKKACiikJA6kCiw0m9haKtWenaheMFs7C7uCe0ULN/IVv6f8PPGV9jytBuYwf4piIx/wCPGrVO"
+        @"T2R10cuxVf8Ah02/kzlqK9L074MeJrgA3d3p9mPQuZG/IDH610umfBHT0w2o63dSnusESoPzOTWiw1R9D16HCmZ1f+XdvVo8"
+        @"PpUUuwVAWY9gMmvpTTfhZ4MssFtNe7YfxXErN+nArqNO0bSNOULYaZZ2wXp5UKqf0FarBvqz2aHAteWtaql6K58v6V4P8Uan"
+        @"j7FoV86t0doii/m2BXWaT8G/E11hr6eysF7hnMjfkvH619BmlAraOFgtz3cPwXgKWtRuXzt+R5XpHwT0SABtT1K8vG7rHiJf"
+        @"6n9aK9VorVUoLoe1DI8ugrKjH7gooorQ9UKKKKACiiigAooooAinghnXbNEki+jqCP1rHv8Awj4Yv8/atB0+Qn+LyQp/Mc1u"
+        @"4opNJ7mU6NOp8cU/VHCX3wo8F3OSmny2xPeGdh+hzWJefBLQ3ybTV9QgPo4RwP0FerYoxUOlB7o8+rkmX1fiox+635Hh138D"
+        @"74E/ZNet3HbzYGX+RrHvPg74ugz5LafcjtsnI/8AQgK+iaMCs3hqb6HnVeEcsqbQa9Gz5fu/ht42tvvaFLIB3ikR/wCRrJuv"
+        @"C3iS2/1+g6kmOp+zMQPyFfW2B6UVDwkejOCpwPg5fBOS+5nxvNa3UJxNbTxn0eNh/MVBkZxkZ9M19mSRRyDEkauPRhmqVxom"
+        @"jXAxcaVYyg/37dT/AEqXg+zOGpwGvsVvvX/BPkGjFfVdz4F8IXBJk8Pafk/3Ygv8sVnXHwu8ETA/8SYRk945nX+tT9Tl3OOf"
+        @"AuKXw1Iv7z5lor6Kn+D3g9/9Wl/D/u3JP8waozfBTw62fK1LU4/+BIw/9BqHhZnJPgvMVs4v5/8AAPA6K9um+B1kSfJ8QXK+"
+        @"m63U/wAjVOX4HTj/AFXiGM/71sf6Gl9WqdjmlwjmkfsJ/NHjtFery/BDWR/q9bsG/wB6JxVaT4K+Jh9y/wBLb6u4/wDZal4e"
+        @"p2MJcMZpH/l0/wADzGivRJfg74vU/L/Z7/S4/wARVd/hJ40XpZ2rfS5Wl7Cp2MXw/mS/5cs4Oiu2b4V+Nx/zCoz9LlP8ahf4"
+        @"ZeN1/wCYIx+kyH+tL2M+xm8kzBb0ZfccfRXWN8OPGy/8wC4P0dD/AFpjfD3xoOvh27/Aqf60vZT7EPKMev8AlzL7mctRXTHw"
+        @"B4yH/Mu33/fI/wAaafAfjEf8y5f/APfA/wAaPZT7C/srG/8APqX3M5uiuj/4QXxj/wBC5qH/AH7H+NKPAfjH/oXL/wD74H+N"
+        @"Hsp9hf2Vjf8An1L7mc3RXTDwB4zP/Mu33/fI/wAaevw88anp4eu/xKj+tHsp9h/2Tjn/AMuZfczlqK61fhv42b/mATj6un+N"
+        @"Sp8MPG7f8wUj/enQf1p+xn2LWTY9/wDLmX3M42iu3X4VeN266XCv1uk/xqZPhH4zbra2i/W5Wn7Gp2NFkOZPajL7jgqK9Fi+"
+        @"Dni5/vtpsf1nJ/ktWovgp4kP+s1HS0+jOf8A2Wn7Cp2NY8N5nL/lyzzCivWYvghqxx5uuWK/7sLn+tW4vgdIf9b4iUeuy2/x"
+        @"NP6tU7G8eFM0l/y7/FHjdFe4QfA/Th/rtfu39dsCr/U1eh+CvhpP9Zf6nL/wNB/Jar6rUOiHBuZS3SXzPAaMV9GQfCDwbH9+"
+        @"C9l/3rlv6YrRt/hl4IhwRocbkd3kdv61Swk+51Q4Hxr+KcV9/wDkfMVAIJwCCfQV9X23grwlb/6rw9pufVoA3881pQaTpcGP"
+        @"I02zix02QKP6VSwb7nXDgSp9usvkj5Ggsb64OILK5lP+xEx/kK07Xwj4ouceT4f1Js9M27L/ADxX1iiIgwihR6AYp2KpYRdW"
+        @"dtPgTDr46rfySPmK0+GPja45/sYxD1lmRf61sWfwZ8VTf6+4062H+1KzH9B/WvoTaKXFaLC00d9PgzLYfEm/meJ2fwOnOPtn"
+        @"iCNR38m3J/ma2rL4K+HY8G51HUbg98FUB/IZ/WvUsCjAq1QproehS4cyyntSXzuzibL4XeCrXBOkmcjvNM7f1resPDPh6wAF"
+        @"nomnwkd1t1z+eM1sYoq1GK2R6VLBYal8FNL5IZGiRrtjVUX0UYFPFFFUdKQUUUUDCiiigAooooAKKKKACiiigAooooAKKKKA"
+        @"CiiigAooooAKKKKACiiigAooooAKKKKACiiigBAKXFFFABikxS0UAJijFLRQAnNGKWigBMUYpaKAEwKMUtFACYpcUUUAIRRi"
+        @"looATFGBS0UAJijFLRQAmKMGlooATFGKWigAxQBRRQAmKCM0tFAABRRRQAUUUUAFFFFABRRRQAUUUUAFFFFABRRRQAUUUUAF"
+        @"FFFABRRRQAUUUUAFFFFABRRRQAUUUUAFFFFABRRRQAUUUUAFFFFABRRRmgAoppb3rG1rxVoGjA/2lqttAw/hZxu/Ic0m0tzK"
+        @"rXp0Y81SSS8zborzq8+MXhKBisZvbnHeODj9cVFb/GfwrK22SDUYB6vCCP8Ax0mo9tDueY+IMtT5fbRPSqK5nRPHXhbV3WOz"
+        @"1m3MjdI5Dsb8mxXSKwYZBBHrVpp7Ho0MTRrx5qUlJeTuOopBS0zcKKKKACiiigAooooAKKKKACiiigAooooAKKKKACiiigAo"
+        @"oooAKKKKACiiigAooooAKKKKACiiigAooooAKKKKACiiigAooooAKKKKACiiigAooooAKKKKACiiigAooooAKKKKACiiigAo"
+        @"oooAKKKKACiiigAooooADWfrur2Oi6bLqGozrBBGMlmPX2HqfartxIkULSSMFVRkknoK+ZPil4wn8U666xSMNNt2K28Y6Njj"
+        @"efc9vasq1VU43PBz/Oo5XQutZy2X6vyNTxx8VNY1iR7bSHfTrLoGU/vXHqT/AA/QV55I7yOXkZndjksxyT+NJRXmTqSm7tn5"
+        @"BjMdiMZNzrybf9bBRRRUHIFdb4O+IHiDw3KiR3LXdkD81tOxIx/snqv8q5Kul8K+BvEniMq9jYPHbHrcz/JH+BPJ/AGrp89/"
+        @"cPRy1Y32yeDvzeR9D+CPFuleKtO+1WEhWVBiaB/vxn3Hcehroc15f4X8G6H8PB/bus66/wBpVSpIfy4iD229X/H8q9A8P6tY"
+        @"65pMGp6dKZLaYEqSMHg4II7GvVhJ297c/Y8txNWdNU8VZVbapP8AE0aKKKs9QRulefeEfironiX4g6l4Q0+0upHs92y8QB4Z"
+        @"QmA5JH3RuOAehrmv2kfiS3h/TP8AhEtBkMmu6kgRzFy9vE3HGP436KPqfStv4AfDxfAvhUSX0a/21qAWS8br5QH3YgfbPPqS"
+        @"fagD0Ke8hFvcPFJHK8KMzIrgkYB4OOnSuE+CnxGl+IOi6lqN1pkOmCyuBDhZy4YFA2SSBjrXn/wCH/FffFHA/wCW8n/oyasH"
+        @"4Ff8kG+I3H8En/pOKAPpuS9t1s5btZFlijRmYxsG4Aya5z4a+PNG8faXc6josN5FDbz+Q4uYwjbtobjBPGDXnH7P1wtn+znq"
+        @"V0SFEIvnz9FNeX/BjxL8T/D3hiZPB/hL+1LC5uDK87WkknzhQpAKsBxgUAfYVFeB/Bv4rfEPxp4wt7K80Gy/sdJHjvrq3tpB"
+        @"5DBGKgsWIBJAHSvfB05oAzvE+qwaF4d1DWbkZisrZ52Gcbtqk4/Hp+Nc/wDCbx5afEDw4+r2um3dh5UxgkSYhhvABO1h94DI"
+        @"7CuG/a38TjTPAkPh6Bz9p1iYBlXr5KEM35ttH51krL8Q/hp4E8LaL4O8LjVHntHudSb7JJKUndg2DtIxwcf8BoA+gDXnHiL4"
+        @"taPovxPsfBF3Y3Ub3DKkt5JhI0Lj93t/vAngngA+tedf8LL+PP8A0T0f+Cuf/wCLrhviXF8VPHt3Z3er/D+7t7q0VkSa00+V"
+        @"GZSc4YknoeR9TQB9ig0V822PxE+PVtZQWx8CSTmKNUMsumTF3wMbmw2MnvVm3+JPx1a4iSX4fhY2dQx/syfgZ5P3/SgD6Joq"
+        @"rq881rpV3c28fmzRQO8aYJ3MFJAwOeSK+dh8a/i3gH/hXq9P+gfdf40AfSdcn8WPFz+B/Blz4hjsVvmhkjTyWk2A7mC9cHpm"
+        @"vGP+F1/Fr/onq/8Agvuv8a5f4pfEv4geJvB1zpPiDweNMsJJI2e4FpPHtKsCBlzjk0AfSHwo8Wv438F2viKSxWxad5E8lZN4"
+        @"G1ivXA9PSurr5F+F3xM+IPhrwbbaToHg8alYRSSMlwbOeTcWYkjKHHBOK6f/AIXX8Wv+ier/AOC+6/xoA+k6K+bD8a/i3gkf"
+        @"Dxen/QPuv8a+itKnmudMtbi4j8qaWFHkTBG1ioJGD6GgCzXE/FH4k6F8Pjpp1mG6mF87qBbKrMiqASxBIyMkD8a7Y9K+U/Fc"
+        @"h+LP7RtvpMDGXSNPk8hmByvkwndK3/Amyo+ooA+o9LvYtR062v4FkWK5iWVBIhVgrDIyD0OD0qzWautaIihRqunKF4A+0px+"
+        @"tL/bui/9BfT/APwJT/GgCj8QPFFl4N8K3XiHUIJ57e2KBkhA3ncwUYyQOppvw88WWPjXwvBr+n29xBbzO6BJwA4Ktg9CRXD/"
+        @"ALSuq6ZdfBzWIbfUbOaQvBhI51Zj++TsDUP7MOqaba/CKwiudQtIJBcXBKSTqrD94exNAHr9FV7O8tLxWe0uoLhVOGMUgcA+"
+        @"hxVigAooooAKKKKACiiigAooooAKKKKACiiigAooooAKKKKACiiigAooooAKKKKACiiigAooooAKQ0tIetAHD/G3VX0vwHdC"
+        @"Ftst0y26kejdf0Br5qr3f9pBJD4a051/1a3mH/FDivCK87Ft89j8j4zqynmPK9klY3fA/h4+J9c/spL6O0laF3iMikh2Azt4"
+        @"/P8ACqviTQNV8PagbLVbVoJOqN1SQeqnuKg0XUbjSdWtdStTia2lEie+O349Pxr6je10Pxn4at5bu1ju7K6jWVA3VcjsRyCP"
+        @"alSpRqRt1ROTZPQzbDShF8tWP3NPv6Hyiis7hFUszHAAGSfpXdeFPhZ4l1opNdQjS7VufMuB85HsnX88V7j4b8H+G/Do3aZp"
+        @"kUcveaT55P8Avo8j8KyPG/xI0Pw6Gt45Pt18P+WER+6f9pug/nWscNGCvNns0eFsFl9P22Y1PktF/mxnhz4ceE/DUQu7qJb2"
+        @"eMbmuLwgquO4X7o/WsLxt8XbCwD2XhyNLyZfl888RJ9P738q8t8YeNNd8TSkX1yY7bOVtojiMfX+8frXOVE8TbSmrHnY7ilQ"
+        @"g6GXQ9nHv1f9feX9c1nU9bvDd6peS3Mp6bj8q+wHQD6V6z+zdqztHqmiSMSqbbmIemflb9cGvF69P/ZxVj4wvmH3VsTu/F1x"
+        @"WeHk/aI4eGcRU/tWnJu7le/3Hv8ARRRXqH7IeXaP8JdE0X4j6l4+1HUpb0Em5t0uzuFs5BLuzn7wA+7n7o+grlPhX4u8TePf"
+        @"jZq+radqNxb+FLOLY0DDMciDIj4P3XY7nJGDgYqt+0z8Q5bpj8O/DDNc3dxxqLQfMQMZ8kY7kDLeg47mrn7HKLJ4E1xD0fUd"
+        @"pI648paAM3Vvg9oF5r2papb/ABWgsjf3Mk7xxPGMbmLbSRIM4z3qjD8DvD0MMkEPxbhiik++iGNVb6gS4P41d1D4O/Bmxvpr"
+        @"S+8cSW1zE22WKW/gV0PoQVyKr/8ACqfgcOf+Fgr/AODK3/8AiaAOg8W6XZ/DX9m7VNKs9ZGqLes0VvcqoUOZ2AOMEg4UN37V"
+        @"1XwCtotH+B2kzK6nzLaW8kYHjLMzfoMD8K81+LPhXVNSPgX4a+FYrmbQFhMkGpOQ8UpwTuLLx8qZPbO7in/DDxcdP/Z38XaX"
+        @"duUvdBWe2VGPIExKoP8AvtmH4UAbn7HEbnwjr163S41Tg+uI1/xr3G4mit4JJ5nWOKNSzuxwFUDJJPpivLv2VtMfTvhBYyuu"
+        @"03txNcj3XdtB/JKn/aRtPGGofD97Dwnam5W4kCX6RH980J7IO4J+93x7ZoA+bPid4xbxx8VBqyMxsY7mK3sVbtCrjBx6sct+"
+        @"Nfb8hKozAZIBIHrXxx8T/A8PgM+B9NcI+oz5nv5V/ikMqfKP9lRwPxPevseRiqMwGSASBQB4DJ8ZviYsjKvwruiASAfKuOR/"
+        @"3xTf+Fz/ABN/6JVdf9+rj/4iiT46+NlkZR8L70gEgHM/PP8A1zpP+F7eN/8Aolt7+c//AMboAX/hc/xN/wCiVXX/AH6uP/iK"
+        @"9E+D/jHxJ4ut9Sk8ReF5dBe1eNYVdZB5oYEk/OB0wOnrXnX/AAvbxv8A9Etvfzn/APjdeifB/wAca140ttSl1jwzNoTWjxrG"
+        @"shf96GBJPzKvTA6etAHf02R0jRndgqqCWJPAFOqK6iE9vLAxIWRChI9CMUAct/wsz4f/APQ4aN/4FLXnP7Rvjbwlrfwrv9P0"
+        @"jxHpt7dvPAVhhnDMQJATx9K8b0XwZomjfFyTwZ4+N1BbPIYYbqCURjLHMUhJByjDj2J9jXug/Zx+H+P9drf/AIFr/wDE0AUf"
+        @"2dfG3hLRPhVp+n6v4j02yu0lnLQzThWUGQkZH0Neif8ACzPh/wD9Dho3/gUtcSf2cvh9187W/wDwLX/4ivBdW8IaNrnxaXwd"
+        @"4CNzNZiUQNczyiTJX/Wy5AHyLyB6496APtuGSOaJJYmDo6hlYHgg9DT6gsLdbWzgtkJKwxrGCepAAH9KnNAHnH7QXjhfBngS"
+        @"c20oXVdQDW1koPKkj5pP+Ag/mRXjH7HChvH2sZ5P9lnk8n/WrT30nxD8YvjpdQ63Z3FjpekTeXcwP/y7wq3Eef78hGcjsSeg"
+        @"FXP2VY44fi74ohiRUjjt5kRB0VRcAAD2AFAGvN+zDpzyvIfGFyNzE4/s9OMn/epB+y7p5/5nC5/8F6f/ABVdH+1LofiO88LW"
+        @"2u6Fqd9HFpL+ddWkLlQVBBEwx1ZDzznjJ7V0vwL+IEXjzwik07Iur2eIr+IcZbHEgH91sE+xyO1AHiHxT+BFn4J8EXviSLxH"
+        @"PevatGBC1mqBt7qvUMSOuaj+E/wMtPHXgu28RS+IprF5pJEMK2ayAbGK5yWB7V7R+0//AMkW1n/ft/8A0clV/wBlb/kjmn/9"
+        @"fFx/6MNAG18HPh1D8OdIvtPg1WTURd3IuC7wCPbhAuMAnPTNd1RRQAUUUUAFFFFABRRRQAUUUUAFFFFABRRRQAUUUUAFFFFA"
+        @"BRRRQAUUUUAFFFFABRRRQAUUUUAFBFFFAHKfFXRH13wTfWsKb7iNRNCB1LLzj8RkfjXy4a+zXGVxXz/8aPAsukX8uvaZCW06"
+        @"dt06IP8AUOep/wB0n8jXHiqTfvI+C4yyidZLGUldpWfp3PMq9U+EvxGsPDuhz6VrJnMcTmS1KJu4PVfbnn8TXldFcdOo4O6P"
+        @"g8vzGvl9b2tF67Hf+NvijrWu+ZbaezabYtxhG/euPdu30H51wBOSSeSTk0UUpzlN3Zli8bXxlT2leTkwoooqTlCvdf2dNFe1"
+        @"0W91uZMG8cRw57omcn8WP6V5h8PPCF74t1hYI1eOyiIN1cY4RfQf7R7D8a+n9Ns7ewsILK0iEUECCONB0CgYFduFpO/Oz9A4"
+        @"NyiftPrlRWS0Xn5lmiiiu4/SDgL74deFdH1HxD4vsNPEWpXdjMG5ykbFG3si/wALN3P8smuG/Yy/5EbWf+wiP/RSV7P4o/5F"
+        @"rU/+vOb/ANAavFf2N5Ei8B63JK6oiagGZmOAAIVJNAHKW3g7R/G/7SvizR9b+0fZkMs48iTY24eWBzg+pqX4/fCLwl4J8AnW"
+        @"tFGofavtccP7+43rtYNnjA54Fa37PMp8S/G/xn4tt1Y2TCRY3xwfMkGz/wAdTNd9+0r4e1jxL8MprLRLNry5huo7hoU++yLu"
+        @"3bR/EeenegDT8A+JdBsvDvhLw7darbQ6rd6RBJBbM2HcCNfyz2HfBx0r50/aG0WXQ/ipqOm6bfJDa+IvJuZYRIAqsz/x+gDg"
+        @"sPY13/w5+HWn+A9Ck+I3xIkM2oWkSywW0jb/ALNgAIOfvS9AB0XjvyOP8O+Bdd+MNt4r8dX7tDdTEjTI8/LJIuD5f+4FAQH+"
+        @"8c9jQB9R+FdJg0Hw7p2i23+qsrZIFPrtUDP4nn8a068f/Zr+IDeItBbwzrMjJrukL5bCXh5olO0Mf9pfut+B717BQB82ftcf"
+        @"8jt4P+jf+jkr6RlbZEz4ztUmvm79rj/kdvB/0b/0clfR91/x7S/7h/lQB88x/tKXMskiW/ga4nKHDeXdlsc98JxUn/DRmpf9"
+        @"E9v/APv+/wD8bql+xn/yF/FnX7sH/oUtfSeKAPng/tG6iASfh9fADqTO/wD8br0L4KfEr/hY9tqk/wDZH9nfYHjTHn+Zv3gn"
+        @"PQYxiu28Rf8AIv6j1/49Ze/+wa8H/Yq/5BXib/rvb/8AoL0AfQ9FFU9V1TTtKtmutTv7aygXrJcSrGv5k0AedftAfDNfHWgr"
+        @"eackaa7YqTbMTgTp1MTH36g9j9TXKfAj4vqVTwX44may1S1PkQXNz8nmbePLkz92QYxk9fr12fGn7QngzR0kh0YT69dDj9wP"
+        @"LgB95G6/gDXi9zovjv41+KG1u38PWdlC6iNroRGGDaOhZzkyt2yMnHpQB6F8cPjH9vMngzwC8l5c3TfZ5723BOSeDHDj7xPQ"
+        @"sOOuPUdr+z98MF8DaK1/qiI+vXyjzyDkW6dREp7+rHufYV4V4VuvEPwQ8YPceIfB0F15g8tbiQHIXuYJRlQT3BGe3FfQfgz4"
+        @"z+AvEixxLqy6ZdtjNvf/ALo59Ax+U/gaAPRqKZDLHNGskUiyIwyGUgg/Qin0AQw20EM000UESSTENK6qAzkDALHvgDHPavmn"
+        @"9lv/AJLH4s/64z/+lNfTlfMf7Lf/ACWPxZ/1xn/9KaAPpqWNJY2jkVXRgQysMgg9Qa+dtM+HXi/wJ8dYLrwZZGbQrvLyl32w"
+        @"xwMfnic+qnleCenvX0XSHFAHmf7T/wDyRbWf9+3/APRyVB+yt/yRzT/+vi4/9GGpP2o5oo/gzqqSOqtLLbogJ+83mqcD8Afy"
+        @"pn7K4I+DmnZHW4uP/RhoA9TooooAKKKKACiiigAooooAKKKKACiiigAooooAKKKKACiiigAooooAKKKKACiiigAooooAKKKK"
+        @"ACiiigAPSoZ4o5oXjlRXjcYZWGQR3BqamsMggdaBNXR8rfEqz03T/Guo2ekx+XaxOAEB4VsAsB7ZrnxDMYfOEMhizjeEO38+"
+        @"le8aN8JbeXW7rVvFF2t+81w8qwRZWM5Ykbz1PHYfrXpVvY2cNmtpDawx26jasSoAoH06Vw/VXJtvQ/N6XBtbFTnVrS5LttJa"
+        @"9T45BB6EGlr6zvfCXhi8Ytc6Dp0jHq3kKCfxFRW/grwlA++Pw9pwb1MAb+dL6m+4v9RK19Kyt6M+WtOsL7UZhDYWc91Ieiwx"
+        @"lz+leleDPg9qd7Ilx4jk+wW3UwRsGmYe56L+pr3W2tba1j8u2t4oE/uxoFH6VLgVrDCxjq9T2cv4MwmHkp1nzv7kUtE0qw0a"
+        @"wjsNNtY7a3jHyog7+pPc+5q9RRXUfXxiorlirIKKKKCijr8UlxoV/BCheSS2kRFHclCAK8X+Bnw71mL4XeJPC/ii1vtGbU7j"
+        @"CskiiTZ5ajIKkjGRgg9Rkd692IzSYHpQByfwq8Daf4B8LR6PZyfaJmYy3VyV2maQ98dgBgAdgK62iigDyT49eAfFXju+0Oy0"
+        @"3U4YdESb/TYT8rRn/nt/t4HAXsTnvx6X4c0ew0DQ7TRtMgEFnaRiKJPYdz6knJJ9Sa0MCigDxrxZ8KNTk+Mml+NPCuoJpcck"
+        @"nm6kw6qw6lV6N5g4I6Zye9eyjpRigUAeFftI+DvE3ibxX4Zu9C0ee+gtAfPdGUBP3iHnJHYGvcplMkLqOCykDP0p+B6UUAfM"
+        @"+g/BD4qeH57mXQPGGmaabk/vTb3EylwCSM/u+2TWt/wrf48f9FLi/wDA2b/43X0FRQB89zfDP46TRPFL8SIHjdSrKb2bBBGC"
+        @"P9XXY/s+fDjWfh5Z6xDrF3YXLX0kTx/ZWchQoYHO5R616nRQBS121uL3Rb20tLqS0uJoHSKeM4aJypAYH1Bwa+aNJ+AXjvxH"
+        @"di88Z+IktyT8xkma7mP5naPzr6kowKAPM/BnwQ8B+HGjnfT21e7TB86/IkAPsn3R+Rr0qKNIo1jjRURRhVUYAHoBTqKAK2o2"
+        @"FnqVpJZ6haQXdtIMPFNGHRh7g8V5H4x/Z48G6uXn0aS50OdudsJ8yHP+43T8CK9looA+WW+Dnxb8JXIfwp4gM0OQM2d60JAz"
+        @"3jf5Tj0ya+oLCKSGyghlmaeRI1V5W6uQACx9yeamwKKAA14l8Dvhx4n8JfEXXtb1mG1Szvo5VhMU4diWm3jIHTivbTRgUABr"
+        @"xn4zfDbxz4m8WpqvhbxKNPtWtUjlhe9miHmKT8wCAjkEflXs1FAHy+37PvxC1WeMa54tspIVOd0lxPcMv0VgBn8a+hvA3hyy"
+        @"8JeFLDw9YM7wWce3zHA3SMSSzHHckk1tUUAFFFFABRRRQAUUUUAFFFFABRRRQAUUUUAFFFFABRRRQAUUUUAFFFFABRRRQAUU"
+        @"UUAFFFFABRRRQAUUUUAFFFFACYpR0oooAKKKKACiiigAooooAKKKKACiiigAooooAKKKKACiiigAooooAKKKKACiiigAoooo"
+        @"AKKKKACiiigAooooAKKKKACiiigAooooAKKKKACiiigAooooAKKKKACiiigAooooAKKKKACiiigAooooAKKKKACiiigAoooo"
+        @"AKKKKACiiigAooooAKKKKACiiigAooooAKKKKACiiigAooooAKKKKACiiigAooooAKKKKACiiigAooooAKKKKACiiigAoooo"
+        @"AKKKKACiiigAooooAKKKKACiiigAooooAKKKKACiiigAooooAKKKKACiiigAooooAKKKKAP/2Q=="
+        ;
+        NSData *data = [[NSData alloc] initWithBase64EncodedString:b64 options:0];
+        img = [UIImage imageWithData:data];
+    });
+    return img;
+}
+
+- (void)dismissProjectPopup:(id)sender {
+    UIView *dim = ssleProjectPopupRef;
+    ssleProjectPopupRef = nil;
+    if (!dim) return;
+    [UIView animateWithDuration:0.18 animations:^{ dim.alpha = 0; }
+                     completion:^(BOOL done) { [dim removeFromSuperview]; }];
+}
+
+- (void)projectPopupOpenProject:(id)sender {
+    [self dismissProjectPopup:sender];
+    [self openProjectURL:sender];
+}
+
+- (void)projectPopupCopyQQ:(id)sender {
+    [self dismissProjectPopup:sender];
+    [self copyQQGroup:sender];
+}
+
+- (void)showProjectToast:(NSString *)text {
+    UIWindow *key = nil;
+    for (UIWindow *w in [self allWindows]) {
+        if (w.isKeyWindow) { key = w; break; }
+    }
+    if (!key) return;
+    [[key viewWithTag:0x53534C48] removeFromSuperview];
+    UILabel *toast = [[UILabel alloc] initWithFrame:CGRectZero];
+    toast.tag = 0x53534C48;
+    toast.text = [NSString stringWithFormat:@"  %@  ", text];
+    toast.font = [UIFont systemFontOfSize:14];
+    toast.textColor = UIColor.whiteColor;
+    toast.backgroundColor = [UIColor.blackColor colorWithAlphaComponent:0.75];
+    toast.textAlignment = NSTextAlignmentCenter;
+    toast.layer.cornerRadius = 14;
+    toast.layer.masksToBounds = YES;
+    [toast sizeToFit];
+    CGRect f = toast.frame;
+    f.size.height = 32;
+    f.origin = CGPointMake((key.bounds.size.width - f.size.width) / 2,
+                           key.bounds.size.height - 180);
+    toast.frame = f;
+    toast.alpha = 0;
+    [key addSubview:toast];
+    [UIView animateWithDuration:0.2 animations:^{ toast.alpha = 1; }
+                     completion:^(BOOL done) {
+        [UIView animateWithDuration:0.3 delay:1.2 options:0
+                         animations:^{ toast.alpha = 0; }
+                         completion:^(BOOL d) { [toast removeFromSuperview]; }];
+    }];
+}
+
+- (void)saveDonateQR:(UILongPressGestureRecognizer *)g {
+    if (g.state != UIGestureRecognizerStateBegan) return;
+    UIImage *img = [self donateQRImage];
+    if (!img) return;
+    // Host Info.plist already carries NSPhotoLibraryAddUsageDescription.
+    UIImageWriteToSavedPhotosAlbum(img, self,
+        @selector(donateImage:didFinishSavingWithError:contextInfo:), NULL);
+}
+
+- (void)donateImage:(UIImage *)image
+    didFinishSavingWithError:(NSError *)error contextInfo:(void *)ctx {
+    [self showProjectToast:error ? @"保存失败，请检查相册权限" : @"图片已保存到相册"];
+}
+
+- (void)maybeShowProjectPopupIn:(UIWindow *)key {
+    [self showProjectPopupIn:key force:NO];
+}
+
+// force=YES is the 打赏开发者 settings row: reopen the same card even
+// though the once-per-visit auto popup already showed. Dismissing it
+// does not clear ssleProjectPopupShown, so the auto popup still never
+// re-pops during the same visit.
+- (void)showProjectPopupIn:(UIWindow *)key force:(BOOL)force {
+    if ((!force && ssleProjectPopupShown) || ssleProjectPopupRef) return;
+    if ([key viewWithTag:0x53534C49]) return;
+    UIViewController *top = key.rootViewController;
+    while (top.presentedViewController) top = top.presentedViewController;
+    if (!top || top.isBeingDismissed || top.isBeingPresented) return;
+    // Something else is already presented (loopback panel, sheet...):
+    // wait for a later tick instead of covering it.
+    if (top != key.rootViewController &&
+        ![top isKindOfClass:UINavigationController.class] &&
+        ![top isKindOfClass:UITabBarController.class]) return;
+
+    CGFloat winW = key.bounds.size.width, winH = key.bounds.size.height;
+    CGFloat cardW = MIN(320, winW - 48);
+    // Whole donation card image is 552x749; keep its aspect ratio and
+    // shrink it (never stretch) when the window is short.
+    CGFloat imgW = MIN(208, cardW - 80);
+    CGFloat imgH = imgW * 749.0 / 552.0;
+    CGFloat fixedH = 24 + 38 + 68 + 6 + 18 + 12 + 54 * 3 + 8;
+    CGFloat maxImgH = winH - 48 - fixedH;
+    if (imgH > maxImgH) {
+        imgH = MAX(90, maxImgH);
+        imgW = imgH * 552.0 / 749.0;
+    }
+    CGFloat cardH = fixedH + imgH;
+
+    UIView *dim = [[UIView alloc] initWithFrame:key.bounds];
+    dim.tag = 0x53534C49;
+    dim.backgroundColor = [UIColor.blackColor colorWithAlphaComponent:0.45];
+    dim.autoresizingMask = UIViewAutoresizingFlexibleWidth | UIViewAutoresizingFlexibleHeight;
+    dim.layer.zPosition = 10000;
+
+    UIView *card = [[UIView alloc] initWithFrame:CGRectMake(
+        (winW - cardW) / 2, (winH - cardH) / 2, cardW, cardH)];
+    card.backgroundColor = UIColor.systemBackgroundColor;
+    card.layer.cornerRadius = 18;
+    card.layer.masksToBounds = YES;
+    card.autoresizingMask = UIViewAutoresizingFlexibleLeftMargin |
+        UIViewAutoresizingFlexibleRightMargin | UIViewAutoresizingFlexibleTopMargin |
+        UIViewAutoresizingFlexibleBottomMargin;
+    [dim addSubview:card];
+
+    CGFloat y = 24;
+    UILabel *title = [[UILabel alloc] initWithFrame:CGRectMake(20, y, cardW - 40, 30)];
+    title.text = @"免费使用";
+    title.font = [UIFont boldSystemFontOfSize:20];
+    title.textColor = UIColor.labelColor;
+    title.textAlignment = NSTextAlignmentCenter;
+    [card addSubview:title];
+    y += 38;
+
+    UILabel *body = [[UILabel alloc] initWithFrame:CGRectMake(20, y, cardW - 40, 58)];
+    body.text = @"本项目免费使用，欢迎关注项目地址与社群。\n项目地址：github.com/pc768/SideStore-LiveContainer\nQQ群：1128258859";
+    body.font = [UIFont systemFontOfSize:13];
+    body.textColor = UIColor.secondaryLabelColor;
+    body.textAlignment = NSTextAlignmentCenter;
+    body.numberOfLines = 0;
+    [card addSubview:body];
+    y += 68;
+
+    UIImageView *qr = [[UIImageView alloc] initWithFrame:CGRectMake(
+        (cardW - imgW) / 2, y, imgW, imgH)];
+    qr.image = [self donateQRImage];
+    qr.contentMode = UIViewContentModeScaleAspectFit;
+    qr.backgroundColor = UIColor.whiteColor;
+    qr.layer.cornerRadius = 8;
+    qr.layer.masksToBounds = YES;
+    qr.userInteractionEnabled = YES;
+    [qr addGestureRecognizer:[[UILongPressGestureRecognizer alloc]
+        initWithTarget:self action:@selector(saveDonateQR:)]];
+    [card addSubview:qr];
+    y += imgH + 6;
+
+    UILabel *hint = [[UILabel alloc] initWithFrame:CGRectMake(20, y, cardW - 40, 18)];
+    hint.text = @"打赏开发者 · 长按图片保存到相册";
+    hint.font = [UIFont systemFontOfSize:12];
+    hint.textColor = UIColor.secondaryLabelColor;
+    hint.textAlignment = NSTextAlignmentCenter;
+    [card addSubview:hint];
+    y += 30;
+
+    NSArray<NSString *> *titles = @[@"打开项目地址", @"复制QQ群号", @"关闭"];
+    NSArray<NSString *> *sels = @[@"projectPopupOpenProject:",
+                                  @"projectPopupCopyQQ:", @"dismissProjectPopup:"];
+    for (NSUInteger i = 0; i < titles.count; i++) {
+        UIButton *b = [UIButton buttonWithType:UIButtonTypeSystem];
+        b.frame = CGRectMake(20, y, cardW - 40, 46);
+        [b setTitle:titles[i] forState:UIControlStateNormal];
+        b.titleLabel.font = [UIFont systemFontOfSize:16
+            weight:(i == 2 ? UIFontWeightRegular : UIFontWeightSemibold)];
+        b.backgroundColor = UIColor.secondarySystemBackgroundColor;
+        b.layer.cornerRadius = 12;
+        [b addTarget:self action:NSSelectorFromString(sels[i])
+            forControlEvents:UIControlEventTouchUpInside];
+        [card addSubview:b];
+        y += 54;
+    }
+
+    ssleProjectPopupShown = YES;
+    ssleProjectPopupRef = dim;
+    dim.alpha = 0;
+    [key addSubview:dim];
+    [UIView animateWithDuration:0.2 animations:^{ dim.alpha = 1; }];
+}
+
+- (void)openProjectURL:(id)sender {
+    NSURL *url = [NSURL URLWithString:@"https://github.com/pc768/SideStore-LiveContainer"];
+    [UIApplication.sharedApplication openURL:url options:@{} completionHandler:nil];
+}
+
+- (void)copyQQGroup:(id)sender {
+    UIPasteboard.generalPasteboard.string = @"1128258859";
+    UIWindow *key = [sender isKindOfClass:UIView.class] ? ((UIView *)sender).window : nil;
+    if (!key) {
+        for (UIWindow *w in [self allWindows]) {
+            if (w.isKeyWindow) { key = w; break; }
+        }
+    }
+    if (!key) return;
+    [[key viewWithTag:0x53534C48] removeFromSuperview];
+    UILabel *toast = [[UILabel alloc] initWithFrame:CGRectZero];
+    toast.tag = 0x53534C48;
+    toast.text = @"  群号已复制  ";
+    toast.font = [UIFont systemFontOfSize:14];
+    toast.textColor = UIColor.whiteColor;
+    toast.backgroundColor = [UIColor.blackColor colorWithAlphaComponent:0.75];
+    toast.textAlignment = NSTextAlignmentCenter;
+    toast.layer.cornerRadius = 14;
+    toast.layer.masksToBounds = YES;
+    [toast sizeToFit];
+    CGRect f = toast.frame;
+    f.size.height = 32;
+    f.origin = CGPointMake((key.bounds.size.width - f.size.width) / 2,
+                           key.bounds.size.height - 180);
+    toast.frame = f;
+    toast.alpha = 0;
+    [key addSubview:toast];
+    [UIView animateWithDuration:0.2 animations:^{ toast.alpha = 1; }
+                     completion:^(BOOL done) {
+        [UIView animateWithDuration:0.3 delay:1.2 options:0
+                         animations:^{ toast.alpha = 0; }
+                         completion:^(BOOL d) { [toast removeFromSuperview]; }];
+    }];
+}
+
+// --- Project / QQ / donate rows at the end of the settings scroll ---
+// Same gating as the popup (loopback variant only, SideStore settings
+// markers). The rows live inside the settings scroll view so they sit
+// after the native content; contentSize is extended by exactly the
+// container height plus padding and restored on removal. Once added,
+// the rows are kept while their scroll view stays alive and visible
+// even after the markers scroll off-screen (otherwise scrolling to
+// the bottom to tap them would remove them); they are removed when
+// the scroll view leaves the window or is hidden (tab switch).
+static const CGFloat kSSLEProjectRowsHeight = 178; // 3*54 + 2*8
+static const CGFloat kSSLEProjectRowsTopPad = 12;
+static const CGFloat kSSLEProjectRowsBottomPad = 24;
+
+- (UIScrollView *)settingsScrollViewIn:(UIWindow *)key
+                               markers:(NSArray<NSString *> *)markers {
+    // Prefer the scroll view that actually contains a settings marker.
+    for (NSString *m in markers) {
+        UIView *marker = [self findMarkerView:key markers:@[m] depth:0];
+        for (UIView *v = marker; v; v = v.superview) {
+            if ([v isKindOfClass:UIScrollView.class] &&
+                v.bounds.size.width > 200 && v.bounds.size.height > 200)
+                return (UIScrollView *)v;
+        }
+    }
+    // Fallback: largest visible scroll view in the window, excluding
+    // anything inside our own popup.
+    UIScrollView *best = nil;
+    CGFloat bestArea = 0;
+    NSMutableArray<UIView *> *stack = [NSMutableArray arrayWithObject:key];
+    while (stack.count) {
+        UIView *v = stack.lastObject;
+        [stack removeLastObject];
+        if (v.tag == 0x53534C49 || v.tag == 0x53534C45) continue;
+        if ([v isKindOfClass:UIScrollView.class] && !v.hidden && v.alpha > 0.01) {
+            CGFloat area = v.bounds.size.width * v.bounds.size.height;
+            if (area > bestArea) { bestArea = area; best = (UIScrollView *)v; }
+        }
+        [stack addObjectsFromArray:v.subviews];
+    }
+    return best;
+}
+
+- (void)layoutProjectRows:(UIView *)container width:(CGFloat)width {
+    container.frame = CGRectMake(16, container.frame.origin.y,
+                                 width, kSSLEProjectRowsHeight);
+    for (int i = 0; i < 3; i++) {
+        UIView *row = [container viewWithTag:0x53534C50 + i];
+        row.frame = CGRectMake(0, i * 62, width, 54);
+        UILabel *title = (UILabel *)[row viewWithTag:0x53534C60 + i];
+        UILabel *sub = (UILabel *)[row viewWithTag:0x53534C70 + i];
+        UILabel *chev = (UILabel *)[row viewWithTag:0x53534C80 + i];
+        // Donate row carries a thumbnail of the whole green WeChat
+        // Pay card on its left; its text shifts right to clear it.
+        CGFloat textX = (i == 2) ? 59 : 16;
+        title.frame = CGRectMake(textX, 7, width - textX - 40, 22);
+        sub.frame = CGRectMake(textX, 29, width - textX - 40, 18);
+        chev.frame = CGRectMake(width - 36, 12, 24, 30);
+        if (i == 2) {
+            UIView *thumb = [row viewWithTag:0x53534C90];
+            thumb.frame = CGRectMake(16, 6, 31, 42);
+        }
+    }
+}
+
+- (void)positionProjectRows:(UIView *)container
+                   inScroll:(UIScrollView *)scroll {
+    CGFloat extended = ssleProjectRowsBaseHeight + kSSLEProjectRowsTopPad +
+                       kSSLEProjectRowsHeight + kSSLEProjectRowsBottomPad;
+    // If the native content grew/shrank (diagnostics expanding, SwiftUI
+    // relayout resetting contentSize), re-derive the base height. Our
+    // own extension is recognizable by the exact extended height.
+    if (fabs(scroll.contentSize.height - extended) > 1 &&
+        scroll.contentSize.height > 0) {
+        ssleProjectRowsBaseHeight = scroll.contentSize.height;
+        extended = ssleProjectRowsBaseHeight + kSSLEProjectRowsTopPad +
+                   kSSLEProjectRowsHeight + kSSLEProjectRowsBottomPad;
+    }
+    CGRect f = container.frame;
+    f.origin.y = ssleProjectRowsBaseHeight + kSSLEProjectRowsTopPad;
+    container.frame = f;
+    [self layoutProjectRows:container width:scroll.bounds.size.width - 32];
+    if (fabs(scroll.contentSize.height - extended) > 1) {
+        CGSize cs = scroll.contentSize;
+        cs.height = extended;
+        scroll.contentSize = cs;
+    }
+    if (scroll.subviews.lastObject != container)
+        [scroll bringSubviewToFront:container];
+}
+
+- (void)ensureProjectRowsIn:(UIWindow *)key
+                    markers:(NSArray<NSString *> *)markers {
+    UIView *container = [key viewWithTag:0x53534C47];
+    UIScrollView *scroll = container
+        ? (UIScrollView *)container.superview
+        : [self settingsScrollViewIn:key markers:markers];
+    if (!scroll || ![scroll isKindOfClass:UIScrollView.class]) return;
+    if (!container) {
+        // Drop any stale container left in another scroll view.
+        if (ssleProjectRowsScroll && ssleProjectRowsScroll != scroll) {
+            [[ssleProjectRowsScroll viewWithTag:0x53534C47] removeFromSuperview];
+        }
+        ssleProjectRowsScroll = scroll;
+        ssleProjectRowsBaseHeight = scroll.contentSize.height;
+        container = [[UIView alloc] initWithFrame:CGRectZero];
+        container.tag = 0x53534C47;
+        NSArray<NSString *> *titles = @[@"项目地址", @"QQ群 1128258859", @"打赏开发者"];
+        NSArray<NSString *> *subs = @[@"github.com/pc768/SideStore-LiveContainer",
+                                     @"点击复制群号",
+                                     @"微信支付 · 点击查看，长按保存"];
+        NSArray<NSString *> *sels = @[@"openProjectURL:", @"copyQQGroup:",
+                                      @"donateRowTapped:"];
+        for (int i = 0; i < 3; i++) {
+            UIButton *row = [UIButton buttonWithType:UIButtonTypeCustom];
+            row.tag = 0x53534C50 + i;
+            row.backgroundColor = UIColor.secondarySystemBackgroundColor;
+            row.layer.cornerRadius = 12;
+            row.layer.masksToBounds = YES;
+            UILabel *title = [[UILabel alloc] initWithFrame:CGRectZero];
+            title.tag = 0x53534C60 + i;
+            title.text = titles[i];
+            title.font = [UIFont systemFontOfSize:16 weight:UIFontWeightSemibold];
+            title.textColor = UIColor.labelColor;
+            title.userInteractionEnabled = NO;
+            [row addSubview:title];
+            UILabel *sub = [[UILabel alloc] initWithFrame:CGRectZero];
+            sub.tag = 0x53534C70 + i;
+            sub.text = subs[i];
+            sub.font = [UIFont systemFontOfSize:12];
+            sub.textColor = UIColor.secondaryLabelColor;
+            sub.userInteractionEnabled = NO;
+            [row addSubview:sub];
+            UILabel *chev = [[UILabel alloc] initWithFrame:CGRectZero];
+            chev.tag = 0x53534C80 + i;
+            chev.text = @"›";
+            chev.font = [UIFont systemFontOfSize:22];
+            chev.textColor = UIColor.tertiaryLabelColor;
+            chev.textAlignment = NSTextAlignmentCenter;
+            chev.userInteractionEnabled = NO;
+            [row addSubview:chev];
+            if (i == 2) {
+                UIImageView *thumb = [[UIImageView alloc]
+                    initWithFrame:CGRectZero];
+                thumb.tag = 0x53534C90;
+                thumb.image = [self donateQRImage];
+                thumb.contentMode = UIViewContentModeScaleAspectFill;
+                thumb.layer.cornerRadius = 6;
+                thumb.layer.masksToBounds = YES;
+                thumb.userInteractionEnabled = NO;
+                [row addSubview:thumb];
+            }
+            [row addTarget:self action:NSSelectorFromString(sels[i])
+                forControlEvents:UIControlEventTouchUpInside];
+            [container addSubview:row];
+        }
+        [scroll addSubview:container];
+    }
+    [self positionProjectRows:container inScroll:scroll];
+}
+
+- (void)removeProjectRows:(UIView *)container {
+    UIScrollView *scroll = (UIScrollView *)container.superview;
+    CGFloat extended = ssleProjectRowsBaseHeight + kSSLEProjectRowsTopPad +
+                       kSSLEProjectRowsHeight + kSSLEProjectRowsBottomPad;
+    [container removeFromSuperview];
+    if ([scroll isKindOfClass:UIScrollView.class] &&
+        fabs(scroll.contentSize.height - extended) <= 1) {
+        CGSize cs = scroll.contentSize;
+        cs.height = ssleProjectRowsBaseHeight;
+        scroll.contentSize = cs;
+    }
+    if (ssleProjectRowsScroll == scroll) ssleProjectRowsScroll = nil;
+    ssleProjectRowsBaseHeight = 0;
+}
+
+// Called on ticks where the settings markers are not visible: keep the
+// rows while their scroll view is still alive and visible in this
+// window (markers merely scrolled off, or our popup/sheet covers
+// them), remove them once it is gone or hidden (tab switch / leave).
+- (void)maintainProjectRowsIn:(UIWindow *)key {
+    UIView *container = [key viewWithTag:0x53534C47];
+    if (!container) return;
+    UIScrollView *scroll = (UIScrollView *)container.superview;
+    BOOL alive = [scroll isKindOfClass:UIScrollView.class] &&
+                 scroll.window == key;
+    if (alive) {
+        for (UIView *v = scroll; v; v = v.superview) {
+            if (v.hidden || v.alpha <= 0.01) { alive = NO; break; }
+        }
+    }
+    if (alive) {
+        CGRect r = [scroll convertRect:scroll.bounds toView:key];
+        if (!CGRectIntersectsRect(r, key.bounds)) alive = NO;
+    }
+    if (alive) [self positionProjectRows:container inScroll:scroll];
+    else [self removeProjectRows:container];
+}
+
+- (void)donateRowTapped:(id)sender {
+    UIWindow *key = [sender isKindOfClass:UIView.class]
+        ? ((UIView *)sender).window : nil;
+    if (!key) {
+        for (UIWindow *w in [self allWindows]) {
+            if (w.isKeyWindow) { key = w; break; }
+        }
+    }
+    if (key) [self showProjectPopupIn:key force:YES];
+}
+#endif
+
 - (void)handlePan:(UIPanGestureRecognizer *)g {
     UIView *v = g.view;
     CGPoint t = [g translationInView:v.superview];
@@ -1538,8 +2706,7 @@ static void SSLoopbackEntryInit(void) {
             method_setImplementation(m, (IMP)hooked_viewDidAppear);
 #ifndef SSLE_NO_TRANSLATE
             [NSURLProtocol registerClass:SSLEGuideProtocol.class];
-            SSLEInstallFixedTextHooks(); SSLERebindCFBundle();
-            #endif
+            SSLEInstallFixedTextHooks(); SSLERebindCFBundle();#endif
             NSLog(@"[SSLoopbackEntry] loaded, useLocalVPN=%d", SSLEUseLocalVPN());
         }
     });
