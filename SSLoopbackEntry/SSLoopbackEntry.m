@@ -2517,16 +2517,13 @@ static const CGFloat kSSLEProjectRowsBottomPad = 24;
 
 - (void)positionProjectRows:(UIView *)container
                    inScroll:(UIScrollView *)scroll {
-    // Test14: fully idempotent positioning. Two copies of this
-    // plugin can be loaded at once (app-layer + nested), each with
-    // its own statics and timer; test13's frame-shift + statics
-    // based contentSize extension compounded across copies and
-    // across ticks (duplicate rows, infinite scroll, jumping).
-    // Now: shift via transform (frame stays native, setting the
-    // same ty twice is a no-op), rows Y derived from the native
-    // credits frame, and contentSize computed deterministically
-    // from native sibling bottoms -- never from the current
-    // contentSize, so it cannot inflate.
+    // Test16: do NOT shift the credits card. Test13-15 shifting
+    // (frame, then transform, then layout hook) all lost to
+    // SwiftUI layout: the card snapped back and its text showed
+    // between the rows. Instead place the rows in the empty
+    // space directly ABOVE the credits card, ending 12pt before
+    // the card top: above credits, no overlap, no native view
+    // moved, contentSize untouched (no infinite scroll).
     UIView *marker = [self creditsMarkerViewInScroll:scroll];
     if (!marker) {
         if (!container.hidden) container.hidden = YES;
@@ -2544,42 +2541,15 @@ static const CGFloat kSSLEProjectRowsBottomPad = 24;
         if (!container.hidden) container.hidden = YES;
         return;
     }
+    // Clear any shift left by an older plugin copy in-process.
+    [self restoreShiftedProjectRowsViews];
     if (container.hidden) container.hidden = NO;
-    if (!ssleProjectRowsNativeY)
-        ssleProjectRowsNativeY = [NSMapTable weakToStrongObjectsMapTable];
-    CGFloat shift = kSSLEProjectRowsTopPad + kSSLEProjectRowsHeight + 12;
-    ssleProjectRowsShift = shift;
-    CGFloat cardNativeY = card.frame.origin.y;
-    CGFloat nativeBottom = cardNativeY;
-    for (UIView *sib in parent.subviews) {
-        if (sib == container || [self isScrollIndicatorView:sib]) continue;
-        if (sib.frame.origin.y < cardNativeY - 1) continue;
-        if (sib.bounds.size.height > 1000) continue;
-        if (![ssleProjectRowsNativeY objectForKey:sib])
-            [ssleProjectRowsNativeY setObject:@(sib.frame.origin.y)
-                                       forKey:sib];
-        // Test15: SwiftUI layout resets the transform we set on
-        // the credits card, so the rows ended up overlapping the
-        // credits text between ticks. Mark every shifted view;
-        // a layoutSubviews hook re-applies the shift after every
-        // native layout pass, so it can never be reset away.
-        NSString *mark = [NSString stringWithFormat:@"SSLEShift%.0f", shift];
-        if (!sib.accessibilityIdentifier)
-            sib.accessibilityIdentifier = mark;
-        else if (![sib.accessibilityIdentifier hasPrefix:@"SSLEShift"])
-            sib.layer.name = mark;
-        if (fabs(sib.transform.ty - shift) > 0.5) {
-            CGAffineTransform t = sib.transform;
-            t.ty = shift;
-            sib.transform = t;
-        }
-        nativeBottom = MAX(nativeBottom, CGRectGetMaxY(sib.frame));
-    }
-    CGPoint topInScroll = [parent convertPoint:CGPointMake(0, cardNativeY)
+    CGPoint topInScroll = [parent convertPoint:CGPointMake(0, card.frame.origin.y)
                                         toView:scroll];
     CGFloat width = scroll.bounds.size.width - 32;
-    CGRect f = CGRectMake(16, topInScroll.y + kSSLEProjectRowsTopPad,
-                          width, kSSLEProjectRowsHeight);
+    CGFloat y = topInScroll.y - 12 - kSSLEProjectRowsHeight;
+    if (y < 0) y = topInScroll.y + card.bounds.size.height + 12;
+    CGRect f = CGRectMake(16, y, width, kSSLEProjectRowsHeight);
     if (fabs(container.frame.origin.x - f.origin.x) > 0.5 ||
         fabs(container.frame.origin.y - f.origin.y) > 0.5 ||
         fabs(container.frame.size.width - f.size.width) > 0.5 ||
@@ -2588,21 +2558,6 @@ static const CGFloat kSSLEProjectRowsBottomPad = 24;
         [self layoutProjectRows:container width:width];
     }
     if (container.layer.zPosition != 9999) container.layer.zPosition = 9999;
-    // Deterministic content height: native bottom of the shifted
-    // block + shift + pad, in scroll coordinates. Both plugin
-    // copies compute the same value; SwiftUI resetting it to the
-    // native height just gets corrected back to the same target.
-    CGPoint bottomInScroll = [parent convertPoint:CGPointMake(0, nativeBottom)
-                                           toView:scroll];
-    CGFloat extended = bottomInScroll.y + shift + kSSLEProjectRowsBottomPad;
-    if (fabs(scroll.contentSize.height - extended) > 0.5) {
-        CGSize cs = scroll.contentSize;
-        cs.height = extended;
-        if (cs.width <= 0) cs.width = scroll.bounds.size.width;
-        scroll.contentSize = cs;
-    }
-    ssleProjectRowsAppliedExtended = extended;
-    ssleProjectRowsBaseHeight = extended - shift;
 }
 
 - (void)ensureProjectRowsIn:(UIWindow *)key
@@ -3153,34 +3108,6 @@ static void SSLEInstallGuideProtocolEarly(void) {
     });
 }
 
-#ifndef SSLE_NO_LOOPBACK
-static void (*orig_layoutSubviews)(id, SEL);
-static void hooked_layoutSubviews(id self, SEL _cmd) {
-    orig_layoutSubviews(self, _cmd);
-    UIView *v = (UIView *)self;
-    NSString *mark = [v.accessibilityIdentifier hasPrefix:@"SSLEShift"]
-        ? v.accessibilityIdentifier
-        : ([v.layer.name hasPrefix:@"SSLEShift"] ? v.layer.name : nil);
-    if (mark) {
-        CGFloat shift = [mark substringFromIndex:9].doubleValue;
-        if (shift > 0 && fabs(v.transform.ty - shift) > 0.5) {
-            CGAffineTransform t = v.transform;
-            t.ty = shift;
-            v.transform = t;
-        }
-    }
-}
-static void SSLEInstallShiftHook(void) {
-    static dispatch_once_t once;
-    dispatch_once(&once, ^{
-        Method m = class_getInstanceMethod(UIView.class,
-                                           @selector(layoutSubviews));
-        orig_layoutSubviews = (void *)method_getImplementation(m);
-        method_setImplementation(m, (IMP)hooked_layoutSubviews);
-    });
-}
-#endif
-
 __attribute__((constructor))
 static void SSLoopbackEntryInit(void) {
     // Guide interception must be registered synchronously at load,
@@ -3206,9 +3133,6 @@ static void SSLoopbackEntryInit(void) {
                     if (![ex containsString:selfPath]) [[ex stringByAppendingFormat:@"%@\n", selfPath] writeToFile:pp atomically:YES encoding:NSUTF8StringEncoding error:nil];
                 }
             }
-#ifndef SSLE_NO_LOOPBACK
-            SSLEInstallShiftHook();
-#endif
             Method m = class_getInstanceMethod(UIViewController.class, @selector(viewDidAppear:));
             orig_viewDidAppear = (void *)method_getImplementation(m);
             method_setImplementation(m, (IMP)hooked_viewDidAppear);
