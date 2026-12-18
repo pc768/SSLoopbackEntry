@@ -699,8 +699,7 @@ static BOOL ssleSawDiagnosticFail = NO;
 static BOOL sslePromptedAirplaneOn = NO;
 static BOOL sslePromptedAirplaneOff = NO;
 #ifndef SSLE_NO_LOOPBACK
-static BOOL ssleProjectPopupShown = NO;   // shown for the current settings-page visit
-static int ssleSettingsMissTicks = 0;     // consecutive ticks with no settings markers
+static BOOL ssleProjectPopupShown = NO;   // auto popup shown once per process, never re-armed
 static __weak UIView *ssleProjectPopupRef = nil;
 static __weak UIScrollView *ssleProjectRowsScroll = nil;
 static CGFloat ssleProjectRowsBaseHeight = 0; // native content height, without our rows
@@ -724,9 +723,6 @@ static void SSLEPatchSheetStrings(void);
                     @"SETTINGS & SYSTEM CENTER", @"Anisette Servers", @"Pairing & Paired Devices",
                     @"Clear Data Cache", @"Customize & manage your sideloading"];
     });
-#ifndef SSLE_NO_LOOPBACK
-    BOOL ssleAnySettingsRaw = NO;
-#endif
     for (UIWindow *key in [self allWindows]) {
 #ifdef SSLE_NO_LOOPBACK
         ssleAutoTranslateFound = 0;
@@ -740,9 +736,6 @@ static void SSLEPatchSheetStrings(void);
             if ([self viewTree:key containsMarker:@[m] depth:0]) { hits++; break; }
         }
         BOOL shouldShow = (hits >= 1);
-#ifndef SSLE_NO_LOOPBACK
-        if (shouldShow) ssleAnySettingsRaw = YES;
-#endif
         // Debounce hiding: a transient marker miss (scrolling, relayout
         // while translating) must not remove and recreate the button.
         static int ssleHideCount = 0;
@@ -811,14 +804,9 @@ static void SSLEPatchSheetStrings(void);
 #endif
     }
 #ifndef SSLE_NO_LOOPBACK
-    // Re-arm the popup only after the settings markers have been gone
-    // for several ticks (past the hide debounce), so staying on the
-    // page never re-pops it but leaving and coming back does.
-    if (ssleAnySettingsRaw || ssleProjectPopupRef) {
-        ssleSettingsMissTicks = 0;
-    } else if (++ssleSettingsMissTicks > 3) {
-        ssleProjectPopupShown = NO;
-    }
+    // The auto popup shows once per process only: ssleProjectPopupShown
+    // is never reset here, so tab switches and leaving/returning to
+    // settings never re-pop it. Manual reopen is the donate row.
     [self probeLoopbackIfNeeded];
 #endif
 }
@@ -1324,8 +1312,9 @@ static NSTimeInterval ssleLastProbe = 0;
 // --- Free-use popup on entering the SideStore settings page ---
 // Only in the loopback (and combined) variant: the translate-only variant
 // co-loads in the same process, so building this into both would pop it
-// twice. Shown once per settings-page visit (see ssleProjectPopupShown
-// reset in updateVisibility); never on LiveContainer content because
+// twice. Auto-shown once per process on first entering settings
+// (ssleProjectPopupShown is never reset); never on LiveContainer
+// content or other tabs because
 // updateVisibility only runs for the SideStore bundle and the settings
 // markers gate presentation.
 // Donation card (green WeChat Pay card image as supplied by the
@@ -2098,13 +2087,16 @@ static NSTimeInterval ssleLastProbe = 0;
 }
 
 - (void)maybeShowProjectPopupIn:(UIWindow *)key {
+    if (ssleProjectPopupShown) return;
+    // Never auto-pop off the settings page, even if a settings
+    // marker false-positives in a reused SwiftUI hierarchy.
+    if ([self nonSettingsPageVisibleIn:key]) return;
     [self showProjectPopupIn:key force:NO];
 }
 
-// force=YES is the 打赏开发者 settings row: reopen the same card even
-// though the once-per-visit auto popup already showed. Dismissing it
-// does not clear ssleProjectPopupShown, so the auto popup still never
-// re-pops during the same visit.
+// force=YES is the 打赏开发者 settings row: manually reopen the same
+// card any time. The auto popup (force=NO) shows once per process;
+// dismissing never clears ssleProjectPopupShown.
 - (void)showProjectPopupIn:(UIWindow *)key force:(BOOL)force {
     if ((!force && ssleProjectPopupShown) || ssleProjectPopupRef) return;
     if ([key viewWithTag:0x53534C49]) return;
@@ -2607,14 +2599,13 @@ static const CGFloat kSSLEProjectRowsBottomPad = 24;
 - (void)maintainProjectRowsIn:(UIWindow *)key
                       markers:(NSArray<NSString *> *)markers {
     UIView *container = [key viewWithTag:0x53534C47];
-    if (!container && !ssleProjectPopupRef && !ssleProjectPopupShown)
-        return;
+    if (!container && !ssleProjectPopupRef) return;
     BOOL otherPage = [self nonSettingsPageVisibleIn:key];
     if (otherPage) {
-        // Popup is settings-only too; leaving re-arms it for the
-        // next settings visit.
+        // Popup is settings-only: switching to another page closes
+        // it immediately, without re-arming the once-per-process
+        // auto popup.
         if (ssleProjectPopupRef) [self dismissProjectPopup:nil];
-        ssleProjectPopupShown = NO;
         if (container) [self removeProjectRows:container];
         return;
     }
