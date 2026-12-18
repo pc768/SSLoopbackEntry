@@ -748,6 +748,40 @@ static void SSLEPatchSheetStrings(void);
     }
 }
 
+- (void)fixGuideHeaderIn:(UIView *)root depth:(int)depth {
+    if (depth > 40) return;
+    for (UIView *v in root.subviews) {
+        if ([v isKindOfClass:UILabel.class] &&
+            [((UILabel *)v).text isEqualToString:@"新闻与修复"]) {
+            for (UIView *a = v.superview; a; a = a.superview) {
+                CGRect r = a.bounds;
+                if (r.size.height >= 80 && r.size.height <= 200 &&
+                    r.size.width >= 300) {
+                    BOOL has = NO;
+                    for (CALayer *l in a.layer.sublayers)
+                        if ([l.name isEqualToString:@"SSLEGuideHeaderGradient"]) {
+                            l.frame = a.bounds; has = YES;
+                        }
+                    if (!has) {
+                        CAGradientLayer *g = [CAGradientLayer layer];
+                        g.name = @"SSLEGuideHeaderGradient";
+                        g.frame = a.bounds;
+                        g.colors = @[(id)[UIColor colorWithRed:0.05 green:0.35 blue:0.95 alpha:1].CGColor,
+                                     (id)[UIColor colorWithRed:0.45 green:0.25 blue:0.95 alpha:1].CGColor];
+                        g.startPoint = CGPointMake(0, 0);
+                        g.endPoint = CGPointMake(1, 1);
+                        g.cornerRadius = a.layer.cornerRadius > 0 ? a.layer.cornerRadius : 24;
+                        [a.layer insertSublayer:g atIndex:0];
+                    }
+                    break;
+                }
+                if (r.size.height > 300) break;
+            }
+        }
+        [self fixGuideHeaderIn:v depth:depth + 1];
+    }
+}
+
 - (void)updateVisibility {
     if (![NSBundle.mainBundle.bundleIdentifier isEqualToString:@"com.SideStore.SideStore"]) return;
     [self startVisibilityTimer];
@@ -762,6 +796,7 @@ static void SSLEPatchSheetStrings(void);
     });
     for (UIWindow *key in [self allWindows]) {
         [self hideVersionFooterIn:key depth:0];
+        [self fixGuideHeaderIn:key depth:0];
 #ifdef SSLE_NO_LOOPBACK
         ssleAutoTranslateFound = 0;
         SSLERebindCFBundle();
