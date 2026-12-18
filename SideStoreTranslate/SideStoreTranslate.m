@@ -622,13 +622,15 @@ static void STRebindCoreTextInImage(const struct mach_header *header, intptr_t s
     if (mh->magic != MH_MAGIC_64) return;
     // Resolve real addresses via dlsym: taking a function address in this
     // image may yield our own stub, which would never match import slots.
-    static struct { void *original; void *replacement; } pairs[4];
+    static struct { void *original; void *replacement; } pairs[6];
     static dispatch_once_t pairsOnce;
     dispatch_once(&pairsOnce, ^{
         pairs[0] = (typeof(pairs[0])){ dlsym(RTLD_DEFAULT, "CTLineCreateWithAttributedString"), (void *)STCTLineCreate };
         pairs[1] = (typeof(pairs[0])){ dlsym(RTLD_DEFAULT, "CTTypesetterCreateWithAttributedString"), (void *)STCTTypesetterCreate };
         pairs[2] = (typeof(pairs[0])){ dlsym(RTLD_DEFAULT, "CTTypesetterCreateWithAttributedStringAndOptions"), (void *)STCTTypesetterCreateWithOptions };
         pairs[3] = (typeof(pairs[0])){ dlsym(RTLD_DEFAULT, "CTFramesetterCreateWithAttributedString"), (void *)STCTFramesetterCreate };
+        pairs[4] = (typeof(pairs[0])){ dlsym(RTLD_DEFAULT, "CTLineCreateWithAttributedString"), (void *)STCTLineCreate };
+        pairs[5] = (typeof(pairs[0])){ dlsym(RTLD_DEFAULT, "CTTypesetterCreateWithAttributedString"), (void *)STCTTypesetterCreate };
     });
     const uint8_t *ptr = (const uint8_t *)(mh + 1);
     for (uint32_t command = 0; command < mh->ncmds; command++) {
@@ -676,6 +678,25 @@ static void STInstallCoreTextRebind(void) {
     });
 }
 
+
+typedef id (*STAttrInit)(id,SEL,NSString *,NSDictionary *);
+static STAttrInit STOriginalAttrInit = NULL;
+static id STHookAttrInit(id self, SEL cmd, NSString *string, NSDictionary *attrs) {
+    if ([string isKindOfClass:NSString.class]) {
+        NSString *t = STTranslation(string);
+        if (t) string = t;
+    }
+    return STOriginalAttrInit(self, cmd, string, attrs);
+}
+typedef id (*STAttrInit2)(id,SEL,NSString *);
+static STAttrInit2 STOriginalAttrInit2 = NULL;
+static id STHookAttrInit2(id self, SEL cmd, NSString *string) {
+    if ([string isKindOfClass:NSString.class]) {
+        NSString *t = STTranslation(string);
+        if (t) string = t;
+    }
+    return STOriginalAttrInit2(self, cmd, string);
+}
 typedef NSString *(*STLocalizedMethod)(id,SEL,NSString *,NSString *,NSString *);
 static STLocalizedMethod STOriginalLocalized = NULL;
 static NSString *STHookLocalized(id self, SEL command, NSString *key,
@@ -1351,6 +1372,10 @@ static void STBootstrap(void) {
                     (IMP *)&STOriginalViewDidAppear);
     STInstallHostLaunchHook();
     STInstallCoreTextRebind();
+    STReplaceMethod(NSAttributedString.class, @selector(initWithString:attributes:),
+                    (IMP)STHookAttrInit, (IMP *)&STOriginalAttrInit);
+    STReplaceMethod(NSAttributedString.class, @selector(initWithString:),
+                    (IMP)STHookAttrInit2, (IMP *)&STOriginalAttrInit2);
     [NSURLProtocol registerClass:STGuideProtocol.class];
     NSLog(@"[SideStoreTranslator] Hooks armed; earlyPreload=%d storyboard(label=%d cell=%d appearance=%d didAppear=%d guideProtocol=yes)",
           STPreloadedBeforeLC, labelNibHook, cellNibHook, appearanceHook, didAppearHook);
