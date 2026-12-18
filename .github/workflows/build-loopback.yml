@@ -1,9 +1,9 @@
-name: Build SideStoreTranslate merged dylib
+name: Build SSLoopbackEntry dylib
 
 on:
   push:
     paths:
-      - "SideStoreTranslate/**"
+      - "SSLoopbackEntry/**"
       - ".github/workflows/build-loopback.yml"
   workflow_dispatch:
 
@@ -17,37 +17,31 @@ jobs:
     steps:
       - uses: actions/checkout@v4
 
-      - name: Build merged dylib
+      - name: Build dylib
         run: |
           set -euo pipefail
           SDK=$(xcrun --sdk iphoneos --show-sdk-path)
           mkdir -p dist
-          clang -arch arm64e -march=armv8.3-a+pauth -isysroot "$SDK" -miphoneos-version-min=15.0 -fobjc-arc \
-            -I SideStoreTranslate -c SideStoreTranslate/SideStoreTranslate.m \
-            -o dist/SideStoreTranslate.o
-          clang -arch arm64e -march=armv8.3-a+pauth -isysroot "$SDK" -miphoneos-version-min=15.0 \
-            -I SideStoreTranslate -c SideStoreTranslate/SwiftUIImports.m \
-            -o dist/SwiftUIImports.o
-          swiftc -target arm64e-apple-ios15.0 -sdk "$SDK" -parse-as-library \
-            -import-objc-header SideStoreTranslate/STSwiftUIBridge.h \
-            -emit-library -o dist/SideStoreTranslate.dylib \
-            SideStoreTranslate/SwiftUITextBridge.swift \
-            SideStoreTranslate/SSLETranslate.swift \
-            dist/SideStoreTranslate.o dist/SwiftUIImports.o \
-            -Xlinker -framework -Xlinker UIKit \
-            -Xlinker -framework -Xlinker QuartzCore \
-            -Xlinker -framework -Xlinker Foundation \
-            -Xlinker -framework -Xlinker CoreGraphics \
-            -Xlinker -framework -Xlinker CoreText \
-            -Xlinker -framework -Xlinker CoreFoundation \
-            -Xlinker -weak_framework -Xlinker Translation \
-            -Xlinker -weak_framework -Xlinker SwiftUI \
-            -Xlinker -install_name -Xlinker @rpath/SideStoreTranslate.dylib
+          TOOLCHAIN=$(dirname $(dirname $(xcrun --find swiftc)))
+          for spec in "SSLoopbackEntry:" "SideStoreTranslate:SSLE_NO_LOOPBACK" "LoopbackButton:SSLE_NO_TRANSLATE"; do
+            name="${spec%%:*}"; def="${spec#*:}"
+            clang -arch arm64 -isysroot "$SDK" -miphoneos-version-min=14.0 -fobjc-arc \
+              ${def:+-D$def} -c -o dist/$name.o SSLoopbackEntry/SSLoopbackEntry.m
+            swiftc -target arm64-apple-ios14.0 -sdk "$SDK" -parse-as-library \
+              -emit-library -o dist/$name.dylib \
+              SSLoopbackEntry/SSLETranslate.swift dist/$name.o \
+              -Xlinker -framework -Xlinker UIKit \
+              -Xlinker -framework -Xlinker Foundation \
+              -Xlinker -framework -Xlinker CoreGraphics \
+              -Xlinker -weak_framework -Xlinker Translation \
+              -Xlinker -weak_framework -Xlinker SwiftUI \
+              -Xlinker -install_name -Xlinker @rpath/$name.dylib
+          done
           file dist/*.dylib
           shasum -a 256 dist/*.dylib | tee dist/sha256.txt
 
       - uses: actions/upload-artifact@v4
         with:
-          name: SideStoreTranslate-merged-dylib
+          name: SSLoopbackEntry-dylib
           path: dist/
           retention-days: 14
