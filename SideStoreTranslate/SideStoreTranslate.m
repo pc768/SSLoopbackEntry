@@ -746,12 +746,72 @@ static void STRebindByName(const struct mach_header *header, intptr_t slide) {
     }
     (void)chained;
 }
+static void STRebindChained(const struct mach_header *header, intptr_t slide) {
+    Dl_info selfInfo={0}, imageInfo={0};
+    if(dladdr((void*)&STRebindChained,&selfInfo) && selfInfo.dli_fbase==(void*)header) return;
+    if(!dladdr(header,&imageInfo)||!imageInfo.dli_fname) return;
+    if(strstr(imageInfo.dli_fname,"CoreText")) return;
+    const struct mach_header_64 *mh=(void*)header; if(mh->magic!=MH_MAGIC_64) return;
+    const struct linkedit_data_command *chained=NULL;
+    const struct segment_command_64 *linkedit=NULL; const struct segment_command_64 *text=NULL;
+    const uint8_t *ptr=(const uint8_t*)(mh+1);
+    for(uint32_t i=0;i<mh->ncmds;i++){ const struct load_command *lc=(void*)ptr;
+        if(lc->cmd==LC_SEGMENT_64){ const struct segment_command_64 *seg=(void*)ptr;
+            if(strcmp(seg->segname,"__LINKEDIT")==0) linkedit=seg;
+            if(strcmp(seg->segname,"__TEXT")==0) text=seg; }
+        if(lc->cmd==0x80000022) chained=(void*)ptr;
+        ptr+=lc->cmdsize; }
+    if(!chained||!linkedit||!text) return;
+    const uint8_t *fixups = (const uint8_t*)(linkedit->vmaddr+slide + (chained->dataoff - linkedit->fileoff));
+    uint32_t startsOff=*(uint32_t*)(fixups+4), importsOff=*(uint32_t*)(fixups+8), symbolsOff=*(uint32_t*)(fixups+12), importsCount=*(uint32_t*)(fixups+16);
+    const uint32_t *imports=(void*)(fixups+importsOff);
+    const char *symbols=(const char*)(fixups+symbolsOff);
+    struct { const char *name; void *repl; } targets[] = {
+        {"_CTLineCreateWithAttributedString",(void*)STCTLineCreate},
+        {"_CTTypesetterCreateWithAttributedString",(void*)STCTTypesetterCreate},
+        {"_CTTypesetterCreateWithAttributedStringAndOptions",(void*)STCTTypesetterCreateWithOptions},
+        {"_CTFramesetterCreateWithAttributedString",(void*)STCTFramesetterCreate},
+    };
+    int targetOrdinal[4]; for(int q=0;q<4;q++) targetOrdinal[q]=-1;
+    for(uint32_t i=0;i<importsCount;i++){ uint32_t imp=imports[i]; uint32_t nameOff=(imp>>9)&0x7FFFFF; const char *name=symbols+nameOff;
+        for(int q=0;q<4;q++) if(strcmp(name,targets[q].name)==0) targetOrdinal[q]=i; }
+    BOOL any=NO; for(int q=0;q<4;q++) if(targetOrdinal[q]>=0) any=YES;
+    if(!any) return;
+    const uint8_t *starts=fixups+startsOff;
+    uint32_t segCount=*(uint32_t*)starts;
+    for(uint32_t s=0;s<segCount;s++){ uint32_t segOff=*(uint32_t*)(starts+4+s*4); if(!segOff) continue;
+        const uint8_t *seg=starts+segOff;
+        uint16_t pageSize=*(uint16_t*)(seg+4); uint16_t pointerFormat=*(uint16_t*)(seg+6);
+        uint64_t segmentOffset=*(uint64_t*)(seg+8); uint16_t pageCount=*(uint16_t*)(seg+20);
+        (void)pointerFormat;
+        for(uint16_t pg=0;pg<pageCount;pg++){ uint16_t pageStart=*(uint16_t*)(seg+22+pg*2);
+            if(pageStart==0xFFFF) continue;
+            uintptr_t pageBase=(uintptr_t)mh + segmentOffset + (uint64_t)pg*pageSize;
+            uint32_t offset=pageStart;
+            for(int guard=0;guard<10000;guard++){
+                uint64_t *slot=(uint64_t*)(pageBase+offset);
+                uint64_t raw=*slot;
+                BOOL isBind=(raw>>63)&1; BOOL isAuth=(raw>>62)&1;
+                uint32_t next=(raw>>51)&0x7FF;
+                if(isBind){ uint32_t ordinal=raw&0xFFFF;
+                    for(int q=0;q<4;q++) if((int)ordinal==targetOrdinal[q]){
+                        STWriteSlot((void**)slot, targets[q].repl, isAuth);
+                        NSLog(@"[SideStoreTranslator] chained rebound %s auth=%d in %s", targets[q].name, isAuth, imageInfo.dli_fname);
+                    } }
+                if(!next) break;
+                offset += next*4;
+                if(offset>=pageSize) break;
+            }
+        }
+    }
+}
 static void STInstallCoreTextRebind(void) {
     static dispatch_once_t once;
     dispatch_once(&once, ^{
         // Covers already-loaded images now and future images on load.
         _dyld_register_func_for_add_image(STRebindCoreTextInImage);
         _dyld_register_func_for_add_image(STRebindByName);
+        _dyld_register_func_for_add_image(STRebindChained);
     });
 }
 
