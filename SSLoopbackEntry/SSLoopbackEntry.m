@@ -2496,32 +2496,90 @@ static const CGFloat kSSLEProjectRowsBottomPad = 24;
     ssleProjectRowsShift = 0;
 }
 
+// Credits title marker view inside the scroll hierarchy, or nil.
+- (UIView *)creditsMarkerViewInScroll:(UIScrollView *)scroll {
+    static NSArray<NSString *> *creditsMarkers;
+    static dispatch_once_t once;
+    dispatch_once(&once, ^{
+        creditsMarkers = @[@"鸣谢与特别感谢", @"Credits",
+                           @"Acknowledgements", @"Acknowledgments",
+                           @"Special Thanks"];
+    });
+    UIView *marker = [self findMarkerView:scroll
+                                  markers:creditsMarkers depth:0];
+    return (marker && marker != scroll) ? marker : nil;
+}
+
 - (void)positionProjectRows:(UIView *)container
                    inScroll:(UIScrollView *)scroll {
-    // Test12: rows append at the end of the settings scroll
-    // content and scroll with the page. No anchor shifting of
-    // SwiftUI subviews (invisible on 3.8.15) and no base-height
-    // re-derivation from an already-extended contentSize (that
-    // inflated every tick: infinite blank scrolling, rows pushed
-    // out of reach). Base is captured once at creation; only a
-    // native shrink below base re-bases.
-    if (ssleProjectRowsBaseHeight <= 0)
-        ssleProjectRowsBaseHeight = scroll.contentSize.height;
-    else if (scroll.contentSize.height > 0 &&
-             scroll.contentSize.height < ssleProjectRowsBaseHeight - 1 &&
-             fabs(scroll.contentSize.height -
-                  ssleProjectRowsAppliedExtended) > 1)
-        ssleProjectRowsBaseHeight = scroll.contentSize.height;
+    // Test13: anchor the rows directly above the credits card.
+    // Test12 appended at a base height captured at creation, but
+    // the SwiftUI content had not reached full height yet, so the
+    // rows landed mid-page overlapping 证书管理 etc. Now: find
+    // the credits card (highest ancestor of the credits title
+    // that is still card-sized), shift it and everything below it
+    // in its superview down by the rows height, and put the rows
+    // in the gap. If the credits card is not in the hierarchy
+    // yet, hide the rows instead of guessing a position.
+    UIView *marker = [self creditsMarkerViewInScroll:scroll];
+    if (!marker) {
+        if (!container.hidden) container.hidden = YES;
+        return;
+    }
+    UIView *card = marker;
+    for (UIView *v = marker; v && v.superview && v.superview != scroll;
+         v = v.superview) {
+        if (v.bounds.size.height <= 500 &&
+            v.bounds.size.width >= scroll.bounds.size.width - 64)
+            card = v;
+    }
+    UIView *parent = card.superview;
+    if (!parent) {
+        if (!container.hidden) container.hidden = YES;
+        return;
+    }
+    if (container.hidden) container.hidden = NO;
+    if (!ssleProjectRowsNativeY)
+        ssleProjectRowsNativeY = [NSMapTable weakToStrongObjectsMapTable];
+    CGFloat shift = kSSLEProjectRowsTopPad + kSSLEProjectRowsHeight + 12;
+    ssleProjectRowsShift = shift;
+    CGFloat cardNativeY = [self nativeYOfProjectRowsView:card];
+    // Shift the credits card and every sibling at or below it.
+    for (UIView *sib in parent.subviews) {
+        if (sib == container || [self isScrollIndicatorView:sib]) continue;
+        CGFloat nativeY = [self nativeYOfProjectRowsView:sib];
+        if (nativeY < cardNativeY - 1) continue;
+        if (![ssleProjectRowsNativeY objectForKey:sib])
+            [ssleProjectRowsNativeY setObject:@(nativeY) forKey:sib];
+        CGFloat targetY = nativeY + shift;
+        if (fabs(sib.frame.origin.y - targetY) > 1) {
+            CGRect sf = sib.frame;
+            sf.origin.y = targetY;
+            sib.frame = sf;
+        }
+    }
+    // Rows occupy the gap above the (shifted) credits card, in
+    // scroll-content coordinates.
+    CGPoint topInScroll = [parent convertPoint:CGPointMake(0, cardNativeY)
+                                        toView:scroll];
     CGFloat width = scroll.bounds.size.width - 32;
-    CGRect f = CGRectMake(16, ssleProjectRowsBaseHeight + kSSLEProjectRowsTopPad,
+    CGRect f = CGRectMake(16, topInScroll.y + kSSLEProjectRowsTopPad,
                           width, kSSLEProjectRowsHeight);
     if (!CGRectEqualToRect(container.frame, f)) {
         container.frame = f;
         [self layoutProjectRows:container width:width];
     }
     if (container.layer.zPosition != 9999) container.layer.zPosition = 9999;
-    CGFloat extended = ssleProjectRowsBaseHeight + kSSLEProjectRowsTopPad +
-                       kSSLEProjectRowsHeight + kSSLEProjectRowsBottomPad;
+    // Extend contentSize by the shift over the native height.
+    // Native height is whatever SwiftUI last set that is not our
+    // own extension; never re-derive base from the extended size.
+    if (fabs(scroll.contentSize.height -
+             ssleProjectRowsAppliedExtended) > 1 &&
+        scroll.contentSize.height > 0)
+        ssleProjectRowsBaseHeight = scroll.contentSize.height;
+    if (ssleProjectRowsBaseHeight <= 0)
+        ssleProjectRowsBaseHeight = scroll.contentSize.height;
+    CGFloat extended = ssleProjectRowsBaseHeight + shift;
     if (fabs(scroll.contentSize.height - extended) > 1) {
         CGSize cs = scroll.contentSize;
         cs.height = extended;
